@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ApiService } from '../../services/api.service';
+import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { Year } from '../../types';
 import { ModalPortal } from '../../components/common/ModalPortal';
@@ -21,7 +22,9 @@ const monthOptions = [
 ];
 
 export const YearListPage: React.FC = () => {
+  const { canEdit, hasRole, sharedOwners, viewAsOwnerId, activeOwner } = useAuth();
   const [years, setYears] = useState<Year[]>([]);
+  const [initialLoading, setInitialLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
   const [newYear, setNewYear] = useState<number>(new Date().getFullYear());
   const [newStartMonth, setNewStartMonth] = useState<number>(new Date().getMonth() + 1);
@@ -30,14 +33,21 @@ export const YearListPage: React.FC = () => {
   const { success, error, warning, confirm } = useToast();
 
   const loadYears = () => {
+    if (hasRole('viewer') && sharedOwners.length === 0) {
+      setYears([]);
+      setInitialLoading(false);
+      return;
+    }
+    setInitialLoading(true);
     ApiService.getYears()
       .then(setYears)
-      .catch((err) => error(err.response?.data?.message || 'Error al cargar lista de años'));
+      .catch((err) => error(err.response?.data?.message || 'Error al cargar lista de años'))
+      .finally(() => setInitialLoading(false));
   };
 
   useEffect(() => {
     loadYears();
-  }, []);
+  }, [viewAsOwnerId, sharedOwners.length]);
 
   const getMonthName = (monthNum: number): string => {
     const opt = monthOptions.find((o) => o.value === monthNum);
@@ -46,6 +56,7 @@ export const YearListPage: React.FC = () => {
 
   const handleSaveYear = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canEdit || loading) return;
     if (!newYear || !newStartMonth) {
       warning('Por favor completa todos los campos');
       return;
@@ -65,6 +76,7 @@ export const YearListPage: React.FC = () => {
   };
 
   const handleDeleteYear = async (id: number, yearNum: number) => {
+    if (!canEdit) return;
     const confirmed = await confirm(`¿Estás segura de eliminar el año ${yearNum}? Se borrarán todos sus gastos e ingresos.`);
     if (!confirmed) return;
 
@@ -82,15 +94,26 @@ export const YearListPage: React.FC = () => {
       <div className="header-actions">
         <div>
           <h1 className="chinese-title">Mis Años — 年份</h1>
-          <p className="subtitle">Gestiona tus planes de seguimiento financiero por cada año.</p>
+          <p className="subtitle">
+            {activeOwner && !canEdit
+              ? `Consultando en modo solo lectura los años financieros de ${activeOwner.owner_name}.`
+              : 'Gestiona tus planes de seguimiento financiero por cada año.'}
+          </p>
         </div>
-        <button onClick={() => setShowModal(true)} className="btn-pastel btn-primary-pastel">
-          <i className="fa-solid fa-plus"></i> Crear Nuevo Año
-        </button>
+        {canEdit && (
+          <button onClick={() => setShowModal(true)} className="btn-pastel btn-primary-pastel">
+            <i className="fa-solid fa-plus"></i> Crear Nuevo Año
+          </button>
+        )}
       </div>
 
       {/* GRID DE AÑOS */}
-      {years.length > 0 ? (
+      {initialLoading ? (
+        <div className="empty-card card-pastel">
+          <i className="fa-solid fa-spinner fa-spin" style={{ fontSize: '2rem', color: '#D4566A' }}></i>
+          <p>Cargando años financieros...</p>
+        </div>
+      ) : years.length > 0 ? (
         <div className="years-grid">
           {years.map((y) => (
             <div key={y.id} className="year-card card-pastel">
@@ -105,9 +128,16 @@ export const YearListPage: React.FC = () => {
                 <Link to={`/years/${y.id}`} className="btn-pastel btn-primary-pastel btn-sm">
                   <i className="fa-solid fa-chart-line"></i> Abrir Dashboard
                 </Link>
-                <button onClick={() => handleDeleteYear(y.id, y.year)} className="btn-pastel btn-delete-sm" title="Eliminar año">
-                  <i className="fa-solid fa-trash"></i>
-                </button>
+                {canEdit && (
+                  <button
+                    onClick={() => handleDeleteYear(y.id, y.year)}
+                    className="btn-pastel btn-delete-sm"
+                    title="Eliminar año"
+                    aria-label={`Eliminar año ${y.year}`}
+                  >
+                    <i className="fa-solid fa-trash"></i>
+                  </button>
+                )}
               </div>
             </div>
           ))}
@@ -115,42 +145,58 @@ export const YearListPage: React.FC = () => {
       ) : (
         <div className="empty-card card-pastel">
           <div className="empty-icon">🏮</div>
-          <h3>Aún no has creado ningún año</h3>
-          <p>Haz clic en "Crear Nuevo Año" para comenzar a planificar tus finanzas desde el mes que prefieras.</p>
-          <button onClick={() => setShowModal(true)} className="btn-pastel btn-primary-pastel">
-            <i className="fa-solid fa-plus"></i> Crear Año Ahora
-          </button>
+          <h3>{canEdit ? 'Aún no has creado ningún año' : 'No hay años financieros disponibles'}</h3>
+          <p>
+            {canEdit
+              ? 'Haz clic en "Crear Nuevo Año" para comenzar a planificar tus finanzas desde el mes que prefieras.'
+              : hasRole('viewer') && sharedOwners.length === 0
+                ? 'Pide a un usuario Regular que te comparta acceso a sus finanzas por correo.'
+                : 'El propietario aún no ha creado años presupuestales.'}
+          </p>
+          {canEdit && (
+            <button onClick={() => setShowModal(true)} className="btn-pastel btn-primary-pastel">
+              <i className="fa-solid fa-plus"></i> Crear Año Ahora
+            </button>
+          )}
         </div>
       )}
 
       {/* MODAL CREAR AÑO */}
-      {showModal && (
-        <ModalPortal isOpen={showModal}>
+      {canEdit && showModal && (
+        <ModalPortal isOpen={showModal} onClose={() => setShowModal(false)}>
           <div className="modal-overlay" onClick={() => setShowModal(false)}>
-            <div className="modal-card card-pastel" onClick={(e) => e.stopPropagation()}>
+            <div
+              className="modal-card card-pastel"
+              onClick={(e) => e.stopPropagation()}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="create-year-title"
+            >
               <div className="modal-header">
-                <h3>🌸 Crear Nuevo Año — 新增年份</h3>
-                <button onClick={() => setShowModal(false)} className="close-btn">&times;</button>
+                <h3 id="create-year-title">🌸 Crear Nuevo Año — 新增年份</h3>
+                <button type="button" onClick={() => setShowModal(false)} className="close-btn" aria-label="Cerrar">&times;</button>
               </div>
               <form onSubmit={handleSaveYear}>
                 <div className="modal-body">
                   <div className="form-group">
-                    <label>Año (ej: 2026):</label>
+                    <label htmlFor="newYearInput">Año (ej: 2026):</label>
                     <input
+                      id="newYearInput"
                       type="number"
                       value={newYear}
-                      onChange={(e) => setNewYear(parseInt(e.target.value) || newYear)}
+                      onChange={(e) => setNewYear(parseInt(e.target.value, 10) || newYear)}
                       className="form-input"
-                      min="2020"
+                      min="2000"
                       max="2100"
                       required
                     />
                   </div>
                   <div className="form-group">
-                    <label>Mes de inicio:</label>
+                    <label htmlFor="newStartMonthSelect">Mes de inicio:</label>
                     <select
+                      id="newStartMonthSelect"
                       value={newStartMonth}
-                      onChange={(e) => setNewStartMonth(parseInt(e.target.value))}
+                      onChange={(e) => setNewStartMonth(parseInt(e.target.value, 10))}
                       className="form-input"
                     >
                       {monthOptions.map((m) => (
@@ -163,7 +209,7 @@ export const YearListPage: React.FC = () => {
                   </div>
                 </div>
                 <div className="modal-footer">
-                  <button type="button" onClick={() => setShowModal(false)} className="btn-pastel btn-secondary-pastel">
+                  <button type="button" onClick={() => setShowModal(false)} className="btn-pastel btn-secondary-pastel" disabled={loading}>
                     Cancelar
                   </button>
                   <button type="submit" className="btn-pastel btn-primary-pastel" disabled={loading}>

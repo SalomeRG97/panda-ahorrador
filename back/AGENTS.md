@@ -8,10 +8,11 @@
 
 ```text
 back/
-├── database/                      # Esquema SQL e historial de migraciones SQL
+├── database/                      # Esquema SQL e historial de migraciones SQL versionadas (schema_migrations)
 │   ├── migrations/
 │   │   ├── 001-refresh-tokens.sql # Tabla refresh_tokens (token_hash SHA-256, family_id, expires_at, revoked_at)
-│   │   └── 002-must-change-password.sql # Columna users.must_change_password BOOLEAN NOT NULL DEFAULT FALSE
+│   │   ├── 002-must-change-password.sql # Columna users.must_change_password BOOLEAN NOT NULL DEFAULT FALSE
+│   │   └── 003-integrity-and-nullable-real-amount.sql # Tablas payment_methods/expense_recurrences, real_amount NULL y longitudes VARCHAR
 │   ├── schema.sql                 # Tablas base del sistema y seeds de categorías/retos
 │   ├── auth-migration.sql         # Tablas roles, users, user_shares y columna years.user_id
 │   ├── user-categories-migration.sql
@@ -24,8 +25,8 @@ back/
 │   ├── server.js                  # Entrypoint HTTP (listen 0.0.0.0) + Graceful Shutdown (SIGTERM/SIGINT)
 │   ├── config/
 │   │   ├── environment.js         # Carga y validación estricta de variables de entorno (fail-fast)
-│   │   ├── database.js            # Pool MySQL2 (connectionLimit=4, keepAlive, dateStrings=true)
-│   │   └── logger.js              # Logger Winston + helpers maskEmail / maskEmailsInText
+│   │   ├── database.js            # Pool MySQL2 (connectionLimit=4, decimalNumbers=true, queueLimit=30, withTransaction)
+│   │   └── logger.js              # Logger Winston con rotación (5MB x 3 archivos) + helpers maskEmail / maskEmailsInText
 │   ├── middlewares/
 │   │   ├── request-id.middleware.js       # Genera/propaga req.id (UUID) y cabecera X-Request-Id
 │   │   ├── rate-limit.middleware.js       # Rate limiters (login IP+email, register, refresh y global /api)
@@ -92,7 +93,10 @@ Todo endpoint que opere sobre datos de un usuario debe aplicar los middlewares e
 ```bash
 cd back
 npm run dev                        # Servidor en desarrollo con nodemon (src/server.js)
-npm start                          # Servidor en producción (node src/server.js)
+npm start                          # Servidor en producción (verifica schema_migrations automáticamente antes de abrir puerto)
+npm run migrate-new                # Ejecuta manualmente el mismo runner idempotente de migraciones (schema_migrations)
+npm test                           # Ejecuta las 6 suites de verificación (ownership, security, auth, prompt7, prompt8 y audit)
+npm run test:audit                 # Suite de regresión de la auditoría general (GET Anti-IDOR, magic bytes avatar, CSRF, zona horaria)
 npm run test:ownership             # Prueba de verificación de propiedad / anti-IDOR
 npm run test:security              # Prueba de Helmet, Rate Limit, AppError, RequestId y ocultamiento 500
 npm run test:auth                  # Prueba de Refresh Tokens (cookie httpOnly, rotación, familias, caché 60s)

@@ -1,21 +1,18 @@
-# 🌸 熊猫理财 El Panda Ahorrador — Frontend Angular
+# 🌸 El Panda Ahorrador — Frontend (`front/`)
 
-Aplicación Frontend desarrollada en **Angular 19** con estética pastel femenina, tipografías manuscritas y redondeadas (Caveat & Comfortaa), y gráficos interactivos con Chart.js.
+Interfaz web SPA de **El Panda Ahorrador (熊猫理财)** construida con **React 18**, **TypeScript 5** y **Vite 5**.
 
-## Características
-- **Página de Presentación (Landing)**: Explicación de la app y tarjeta decorativa con las 8 categorías y sus colores pasteles asignados.
-- **Gestión de Años**: Creación de un año con selección de mes inicial (creación automática de meses hasta diciembre).
-- **Dashboard Anual**: Tabla resumen consolidad (Ingresos, Gastos, Ahorros, Fijos, Restante con sus propios colores) + Gráfico de barras evolutivo y desglose por categorías.
-- **Agenda de Mes con Pestañas**:
-  - `📅 Calendario`: Grid mensual interactivo con etiquetas coloreadas y popups de info por gasto.
-  - `💰 Ingresos`: Registro de ingresos y monto asignado al ahorro mensual.
-  - `📊 Resumen`: Desglose semanal por categorías y totales finales.
-  - `🎯 Retos`: Reto mensual aleatorio con grid interactivo de días y contador de progreso.
-- **Detalle de Semana**: Comparativa entre Presupuesto vs Real Gastado + Registro de Gastos Extra + Totales por categoría al final de la semana.
+## Comandos principales
 
-## Ejecución en Desarrollo
 ```bash
-npm install
-ng serve
+# Servidor de desarrollo en http://localhost:4200 (con proxy /api y /uploads -> http://localhost:3000)
+npm run dev
+
+# Verificación de tipos TypeScript + empaquetado de producción en dist/
+npm run build
+
+# Vista previa local del build de producción
+npm run preview
 ```
-La aplicación abrirá en `http://localhost:4200/`.
+
+Para la documentación completa de arquitectura, convenciones y estado, consulta [`./AGENTS.md`](./AGENTS.md) y [`../AGENTS.md`](../AGENTS.md).

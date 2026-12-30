@@ -14,9 +14,9 @@ class AdminController {
 
   async createUser(req, res, next) {
     try {
-      const { email, username, name, role, password } = req.body;
+      const { email, username, name, role, password, isActive } = req.body;
       logger.info(`[AdminController] POST /api/admin/users -> ${logger.maskEmail(email)} (${role})`);
-      const user = await authService.adminCreateUser(email, username, name, role, password);
+      const user = await authService.adminCreateUser(email, username, name, role, password, isActive);
       res.status(201).json({ success: true, data: user });
     } catch (error) {
       next(error);

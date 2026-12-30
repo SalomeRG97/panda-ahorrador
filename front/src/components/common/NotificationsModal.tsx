@@ -1,9 +1,9 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ApiService } from '../../services/api.service';
 import { PendingBudgetExpense, UpdateNewsItem } from '../../types';
-import { formatCurrency } from '../../utils/formatters';
+import { formatCurrency, getBogotaTodayISO } from '../../utils/formatters';
 import { ModalPortal } from './ModalPortal';
+import { CategoryIcon } from './CategoryIcon';
 
 // Lista cronológica de novedades y actualizaciones del sistema presentadas como noticias
 export const APP_NEWS_UPDATES: UpdateNewsItem[] = [
@@ -161,10 +161,7 @@ export const NotificationsModal: React.FC<Props> = ({
     }
   }, [isOpen]);
 
-  const todayStr = useMemo(() => {
-    const d = new Date();
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  }, []);
+  const todayStr = getBogotaTodayISO();
 
   const isOverdue = (exp: PendingBudgetExpense) => {
     if (exp.status_type) return exp.status_type === 'overdue';
@@ -220,12 +217,20 @@ export const NotificationsModal: React.FC<Props> = ({
       key={exp.id}
       className={`pending-expense-card ${isPast ? 'card-overdue' : 'card-current'}`}
       onClick={() => handleNavigateToExpense(exp)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          handleNavigateToExpense(exp);
+        }
+      }}
+      role="button"
+      tabIndex={0}
       title="Clic para ir a la semana del gasto"
     >
       <div className="pending-card-left">
         <div className="pending-top-row">
           <div className="pending-cat-badge" style={{ backgroundColor: exp.category_color || '#F4A6C1' }}>
-            {exp.category_icon || '📦'} {exp.category_name}
+            <CategoryIcon icon={exp.category_icon} fallback="📦" /> {exp.category_name}
           </div>
           {isPast ? (
             <span className="pill-status-overdue">
@@ -268,15 +273,21 @@ export const NotificationsModal: React.FC<Props> = ({
   );
 
   return (
-    <ModalPortal isOpen={isOpen}>
+    <ModalPortal isOpen={isOpen} onClose={onClose}>
       <div className="notif-modal-overlay" onClick={onClose}>
-        <div className="notif-modal-card card-pastel" onClick={(e) => e.stopPropagation()}>
+        <div
+          className="notif-modal-card card-pastel"
+          onClick={(e) => e.stopPropagation()}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="notif-modal-title"
+        >
         {/* HEADER */}
         <div className="notif-modal-header">
           <div className="notif-header-title">
             <span className="notif-bell-icon">🔔</span>
             <div>
-              <h3>Centro de Notificaciones</h3>
+              <h3 id="notif-modal-title">Centro de Notificaciones</h3>
               <p className="subtitle">Novedades del Panda Ahorrador y gastos por ejecutar</p>
             </div>
           </div>

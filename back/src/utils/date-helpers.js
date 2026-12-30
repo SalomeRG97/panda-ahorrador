@@ -39,37 +39,55 @@ function calculateWeeksForMonth(year, monthNumber) {
   return weeks;
 }
 
-function getCurrentWeekRange(referenceDate = new Date()) {
-  let d;
+function getTodayInBogota(referenceDate = new Date()) {
   try {
-    const bogotaStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota' }).format(referenceDate);
-    const [y, m, day] = bogotaStr.split('-').map(Number);
-    d = new Date(y, m - 1, day);
-  } catch (e) {
-    d = new Date(referenceDate);
+    const bogotaStr = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Bogota',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(referenceDate);
+    const [year, month, day] = bogotaStr.slice(0, 10).split('-').map(Number);
+    return {
+      todayStr: `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`,
+      year,
+      month,
+      day,
+    };
+  } catch (_) {
+    // Fallback UTC-5 manual si el entorno ICU no incluye zonas
+    const bogotaMs = referenceDate.getTime() - 5 * 60 * 60 * 1000;
+    const bogota = new Date(bogotaMs);
+    const year = bogota.getUTCFullYear();
+    const month = bogota.getUTCMonth() + 1;
+    const day = bogota.getUTCDate();
+    return {
+      todayStr: `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`,
+      year,
+      month,
+      day,
+    };
   }
+}
 
-  const year = d.getFullYear();
-  const month = d.getMonth() + 1;
-  const day = d.getDate();
+function getCurrentWeekRange(referenceDate = new Date()) {
+  const { year, month, day } = getTodayInBogota(referenceDate);
+  const d = new Date(year, month - 1, day);
   const dayOfWeek = d.getDay(); // 0: Dom, 1: Lun, ..., 6: Sáb
 
-  // Fin de la semana: domingo (o sábado según el ciclo)
   const daysUntilSaturday = 6 - dayOfWeek;
   const satDate = new Date(year, month - 1, day + daysUntilSaturday);
   const daysUntilSunday = dayOfWeek === 0 ? 0 : 7 - dayOfWeek;
   const sunDate = new Date(year, month - 1, day + daysUntilSunday);
 
-  // Inicio de semana (lunes o domingo)
-  const daysSinceMonday = (dayOfWeek + 6) % 7;
-  const mondayDate = new Date(year, month - 1, day - daysSinceMonday);
+  const sunStart = new Date(year, month - 1, day - dayOfWeek);
 
   const formatYMD = (dt) =>
     `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
 
   return {
     today: formatYMD(d),
-    startOfWeek: formatYMD(mondayDate),
+    startOfWeek: formatYMD(sunStart),
     endOfWeekSaturday: formatYMD(satDate),
     endOfWeekSunday: formatYMD(sunDate)
   };
@@ -80,5 +98,6 @@ module.exports = {
   getMonthName,
   getDaysInMonth,
   calculateWeeksForMonth,
+  getTodayInBogota,
   getCurrentWeekRange
 };

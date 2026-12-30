@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Link, useNavigate, useLocation } from 'react-router-dom';
+import { Link, Navigate, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 
@@ -8,12 +8,17 @@ export const LoginPage: React.FC = () => {
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
 
-  const { login } = useAuth();
+  const { login, isAuthenticated, currentUser } = useAuth();
   const { success, error, warning } = useToast();
   const navigate = useNavigate();
   const location = useLocation();
 
-  const from = (location.state as any)?.from?.pathname || '/';
+  const fromLoc = (location.state as { from?: { pathname?: string; search?: string } } | null)?.from;
+  const from = fromLoc?.pathname ? `${fromLoc.pathname}${fromLoc.search || ''}` : '/';
+
+  if (isAuthenticated && currentUser) {
+    return <Navigate to={currentUser.mustChangePassword ? '/change-password' : '/'} replace />;
+  }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -119,7 +124,7 @@ export const LoginPage: React.FC = () => {
           color: var(--accent-red);
           margin: 0;
         }
-        h2 {
+        .auth-header h2 {
           font-size: 1.4rem;
           color: var(--text-dark);
           margin-top: 4px;

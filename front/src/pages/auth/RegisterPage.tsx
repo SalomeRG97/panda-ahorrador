@@ -1,8 +1,7 @@
 import React, { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
-import { EmailService } from '../../services/email.service';
 
 export const RegisterPage: React.FC = () => {
   const [name, setName] = useState('');
@@ -11,9 +10,13 @@ export const RegisterPage: React.FC = () => {
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
 
-  const { register } = useAuth();
+  const { register, isAuthenticated, currentUser } = useAuth();
   const { success, error, warning } = useToast();
   const navigate = useNavigate();
+
+  if (isAuthenticated && currentUser) {
+    return <Navigate to={currentUser.mustChangePassword ? '/change-password' : '/'} replace />;
+  }
 
   const passCriteria = {
     minLen: password.length >= 8,
@@ -53,8 +56,7 @@ export const RegisterPage: React.FC = () => {
 
     try {
       await register({ name, username, email, password });
-      success('¡Registro exitoso! Te hemos enviado un correo de bienvenida 🌸');
-      await EmailService.sendVerificationEmail(email, name);
+      success('¡Registro exitoso! Bienvenido a El Panda Ahorrador 🌸');
       navigate('/');
     } catch (err: any) {
       error(err.response?.data?.message || 'Error al registrar usuario');
@@ -194,7 +196,7 @@ export const RegisterPage: React.FC = () => {
           color: var(--accent-red);
           margin: 0;
         }
-        h2 {
+        .auth-header h2 {
           font-size: 1.3rem;
           color: var(--text-dark);
           margin-top: 4px;

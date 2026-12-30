@@ -1,35 +1,54 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Link, NavLink, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { getAvatarUrl } from '../../config/environment';
 import { NotificationsModal, APP_NEWS_UPDATES } from './NotificationsModal';
 import { ApiService } from '../../services/api.service';
+import { EXPENSES_UPDATED_EVENT } from '../../utils/formatters';
 import { PendingBudgetExpense } from '../../types';
 
 export const Navbar: React.FC = () => {
-  const { currentUser, isAuthenticated, hasRole, logout } = useAuth();
+  const {
+    currentUser,
+    isAuthenticated,
+    hasRole,
+    logout,
+    sharedOwners,
+    viewAsOwnerId,
+    setViewAsOwnerId,
+    isReadOnly,
+  } = useAuth();
   const navigate = useNavigate();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [notifModalOpen, setNotifModalOpen] = useState(false);
   const [pendingExpenses, setPendingExpenses] = useState<PendingBudgetExpense[]>([]);
   const [loadingPending, setLoadingPending] = useState(false);
 
-  const loadPendingExpenses = () => {
+  const loadPendingExpenses = useCallback(() => {
     if (!isAuthenticated || currentUser?.mustChangePassword) return;
+    if (hasRole('viewer') && sharedOwners.length === 0) {
+      setPendingExpenses([]);
+      return;
+    }
     setLoadingPending(true);
     ApiService.getPendingBudgetExpenses()
       .then((data) => setPendingExpenses(data || []))
       .catch((err) => console.error('Error al cargar gastos pendientes:', err))
       .finally(() => setLoadingPending(false));
-  };
+  }, [isAuthenticated, currentUser?.mustChangePassword, hasRole, sharedOwners.length]);
 
   useEffect(() => {
     if (isAuthenticated && !currentUser?.mustChangePassword) {
       loadPendingExpenses();
       const interval = setInterval(loadPendingExpenses, 60000);
-      return () => clearInterval(interval);
+      const handleExpensesChanged = () => loadPendingExpenses();
+      window.addEventListener(EXPENSES_UPDATED_EVENT, handleExpensesChanged);
+      return () => {
+        clearInterval(interval);
+        window.removeEventListener(EXPENSES_UPDATED_EVENT, handleExpensesChanged);
+      };
     }
-  }, [isAuthenticated, currentUser?.mustChangePassword]);
+  }, [isAuthenticated, currentUser?.mustChangePassword, viewAsOwnerId, loadPendingExpenses]);
 
   const getUnreadNewsCount = (): number => {
     try {
@@ -108,9 +127,10 @@ export const Navbar: React.FC = () => {
                 <i className="fa-solid fa-calendar-days"></i> <span>Mis Años</span>
               </NavLink>
 
-              {hasRole('regular', 'admin') && (
+              {hasRole('regular', 'admin', 'viewer') && (
                 <NavLink to="/share" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`} onClick={closeMobileMenu}>
-                  <i className="fa-solid fa-share-nodes"></i> <span>Compartir</span>
+                  <i className="fa-solid fa-share-nodes"></i>{' '}
+                  <span>{hasRole('viewer') ? 'Compartidos' : 'Compartir'}</span>
                 </NavLink>
               )}
 
@@ -120,6 +140,45 @@ export const Navbar: React.FC = () => {
                 </NavLink>
               )}
             </nav>
+
+            {/* Selector de propietario activo para usuarios Viewer o Admin en modo viewAs */}
+            {hasRole('viewer') && sharedOwners.length > 0 && (
+              <div className="viewer-owner-selector" title="Propietario cuyas finanzas estás consultando (Solo lectura)">
+                <i className="fa-solid fa-eye"></i>
+                <select
+                  aria-label="Seleccionar propietario compartido"
+                  value={viewAsOwnerId ?? sharedOwners[0]?.owner_id ?? ''}
+                  onChange={(e) => {
+                    const nextId = Number(e.target.value);
+                    setViewAsOwnerId(nextId);
+                    navigate('/');
+                  }}
+                >
+                  {sharedOwners.map((o) => (
+                    <option key={o.owner_id} value={o.owner_id}>
+                      {o.owner_name} (Solo lectura)
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            {hasRole('admin') && isReadOnly && viewAsOwnerId && (
+              <div className="viewer-owner-selector">
+                <i className="fa-solid fa-eye"></i>
+                <span>Inspeccionando ID #{viewAsOwnerId}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setViewAsOwnerId(null);
+                    navigate('/admin');
+                  }}
+                  style={{ border: 'none', background: 'transparent', color: '#D4566A', fontWeight: 700, cursor: 'pointer' }}
+                  title="Salir del modo inspección"
+                >
+                  &times;
+                </button>
+              </div>
+            )}
 
             {/* Perfil del usuario autenticado */}
             <div className="user-profile-menu">
@@ -305,6 +364,29 @@ export const Navbar: React.FC = () => {
         .badge-admin { background-color: #FFE5A0; color: #7A5200; }
         .badge-regular { background-color: #F4A6C1; color: white; }
         .badge-viewer { background-color: #A8D8EA; color: #1E4E63; }
+        .viewer-owner-selector {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          background: #EBF8FF;
+          border: 1.5px solid #A8D8EA;
+          color: #1E4E63;
+          padding: 4px 10px;
+          border-radius: 16px;
+          font-size: 0.78rem;
+          font-weight: 700;
+        }
+        .viewer-owner-selector select {
+          border: none;
+          background: transparent;
+          color: #1E4E63;
+          font-family: 'Comfortaa', cursive;
+          font-weight: 700;
+          font-size: 0.78rem;
+          outline: none;
+          cursor: pointer;
+          max-width: 170px;
+        }
         .btn-logout {
           background: none;
           border: none;

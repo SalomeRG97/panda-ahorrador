@@ -54,7 +54,7 @@ class ExpenseService {
 
   async assertValidPaymentMethodForUser(paymentMethod, userId, currentPaymentMethod = null) {
     if (paymentMethod === undefined || paymentMethod === null) {
-      return;
+      return undefined;
     }
 
     if (typeof paymentMethod === 'number') {
@@ -62,38 +62,65 @@ class ExpenseService {
       if (!pmById || Number(pmById.user_id) !== Number(userId)) {
         throw new AppError(400, 'El medio de pago no es válido o no pertenece al usuario');
       }
-      return;
+      return pmById.name;
     }
 
     const trimmed = String(paymentMethod).trim();
     if (!trimmed) {
-      return;
+      return '';
     }
 
     if (trimmed.toLowerCase() === RESERVED_PAYMENT_METHOD) {
-      return;
+      return 'Retiro de ahorros';
     }
 
     if (
       currentPaymentMethod &&
       String(currentPaymentMethod).trim().toLowerCase() === trimmed.toLowerCase()
     ) {
-      return;
+      return String(currentPaymentMethod).trim();
     }
 
     const pmByName = await paymentMethodRepository.findByName(userId, trimmed);
     if (pmByName && Number(pmByName.user_id) === Number(userId)) {
-      return;
+      return pmByName.name;
     }
 
     if (/^\d+$/.test(trimmed)) {
       const pmById = await paymentMethodRepository.getById(Number(trimmed));
       if (pmById && Number(pmById.user_id) === Number(userId)) {
-        return;
+        return pmById.name;
       }
     }
 
     throw new AppError(400, 'El medio de pago no es válido o no pertenece al usuario');
+  }
+
+  async _resolvePaymentMethodInput(expenseData, effectiveUserId, currentPaymentMethod = null) {
+    const hasExplicitPm =
+      expenseData.payment_method !== undefined &&
+      expenseData.payment_method !== null &&
+      String(expenseData.payment_method).trim() !== '';
+
+    if (expenseData.payment_method_id !== undefined && expenseData.payment_method_id !== null) {
+      const resolvedById = await this.assertValidPaymentMethodForUser(
+        Number(expenseData.payment_method_id),
+        effectiveUserId
+      );
+      if (!hasExplicitPm) {
+        return resolvedById;
+      }
+    }
+
+    if (expenseData.payment_method !== undefined) {
+      return await this.assertValidPaymentMethodForUser(
+        expenseData.payment_method,
+        effectiveUserId,
+        currentPaymentMethod
+      );
+    }
+
+    return undefined;
   }
 
   async getBudgetExpensesByMonth(monthId) {
@@ -112,7 +139,7 @@ class ExpenseService {
   }
 
   async createBudgetExpense(expenseData, userId = null) {
-    const { month_id, category_id, date, payment_method, payment_method_id } = expenseData;
+    const { month_id, category_id, date } = expenseData;
 
     const ownerId = await ownershipRepository.getMonthOwnerId(month_id);
     if (!ownerId || (userId != null && Number(ownerId) !== Number(userId))) {
@@ -123,10 +150,12 @@ class ExpenseService {
 
     const effectiveUserId = userId != null ? userId : ownerId;
     await this.assertValidCategoryForUser(category_id, effectiveUserId);
-    if (payment_method_id !== undefined && payment_method_id !== null) {
-      await this.assertValidPaymentMethodForUser(Number(payment_method_id), effectiveUserId);
-    }
-    await this.assertValidPaymentMethodForUser(payment_method, effectiveUserId);
+    const resolvedPm = await this._resolvePaymentMethodInput(expenseData, effectiveUserId);
+
+    const payload = {
+      ...expenseData,
+      payment_method: resolvedPm !== undefined ? resolvedPm : '',
+    };
 
     if (date) {
       const matchedWeek = await weekRepository.findWeekByDate(date, month_id, ownerId);
@@ -135,12 +164,12 @@ class ExpenseService {
         if (!newMonthOwnerId || Number(newMonthOwnerId) !== Number(ownerId)) {
           throw new AppError(404, 'Mes no encontrado');
         }
-        expenseData.week_id = matchedWeek.id;
-        expenseData.month_id = matchedWeek.month_id;
+        payload.week_id = matchedWeek.id;
+        payload.month_id = matchedWeek.month_id;
       }
     }
 
-    return await expenseRepository.createBudgetExpense(expenseData);
+    return await expenseRepository.createBudgetExpense(payload);
   }
 
   async updateBudgetExpense(id, expenseData, userId = null) {
@@ -155,16 +184,12 @@ class ExpenseService {
     if (expenseData.category_id !== undefined && expenseData.category_id !== null) {
       await this.assertValidCategoryForUser(expenseData.category_id, effectiveUserId);
     }
-    if (expenseData.payment_method_id !== undefined && expenseData.payment_method_id !== null) {
-      await this.assertValidPaymentMethodForUser(Number(expenseData.payment_method_id), effectiveUserId);
-    }
-    if (expenseData.payment_method !== undefined) {
-      await this.assertValidPaymentMethodForUser(
-        expenseData.payment_method,
-        effectiveUserId,
-        currentExpense?.payment_method
-      );
-    }
+
+    const resolvedPm = await this._resolvePaymentMethodInput(
+      expenseData,
+      effectiveUserId,
+      currentExpense?.payment_method
+    );
 
     const { date, month_id } = expenseData;
     if (month_id != null) {
@@ -177,6 +202,9 @@ class ExpenseService {
         await this.assertDateInMonth(effectiveDate, month_id);
       }
     }
+
+    let targetMonthId = month_id ?? currentExpense?.month_id ?? null;
+    let targetWeekId = expenseData.week_id ?? currentExpense?.week_id ?? null;
 
     if (date) {
       const currentDateStr = currentExpense?.date ? String(currentExpense.date).slice(0, 10) : null;
@@ -192,15 +220,32 @@ class ExpenseService {
           if (!newMonthOwnerId || Number(newMonthOwnerId) !== Number(ownerId)) {
             throw new AppError(404, 'Mes no encontrado');
           }
-          expenseData.week_id = matchedWeek.id;
-          expenseData.month_id = matchedWeek.month_id;
-        } else if (baseMonthId != null) {
-          await this.assertDateInMonth(date, baseMonthId);
+          targetWeekId = matchedWeek.id;
+          targetMonthId = matchedWeek.month_id;
+        } else if (month_id != null) {
+          await this.assertDateInMonth(date, month_id);
+        } else {
+          throw new AppError(404, 'Mes no encontrado');
         }
       }
     }
 
-    return await expenseRepository.updateBudgetExpense(id, expenseData);
+    const mergedPayload = {
+      month_id: targetMonthId,
+      week_id: targetWeekId,
+      category_id:
+        expenseData.category_id !== undefined ? expenseData.category_id : currentExpense?.category_id ?? null,
+      date: date !== undefined ? date : currentExpense?.date ? String(currentExpense.date).slice(0, 10) : null,
+      concept: expenseData.concept !== undefined ? expenseData.concept : currentExpense?.concept ?? '',
+      budget_amount:
+        expenseData.budget_amount !== undefined ? expenseData.budget_amount : currentExpense?.budget_amount ?? 0,
+      real_amount:
+        expenseData.real_amount !== undefined ? expenseData.real_amount : currentExpense?.real_amount ?? null,
+      payment_method:
+        resolvedPm !== undefined ? resolvedPm : currentExpense?.payment_method ?? null,
+    };
+
+    return await expenseRepository.updateBudgetExpense(id, mergedPayload);
   }
 
   async deleteBudgetExpense(id, userId = null) {
@@ -212,7 +257,7 @@ class ExpenseService {
   }
 
   async createExtraExpense(expenseData, userId = null) {
-    const { month_id, category_id, date, payment_method, payment_method_id } = expenseData;
+    const { month_id, category_id, date } = expenseData;
 
     const ownerId = await ownershipRepository.getMonthOwnerId(month_id);
     if (!ownerId || (userId != null && Number(ownerId) !== Number(userId))) {
@@ -223,10 +268,12 @@ class ExpenseService {
 
     const effectiveUserId = userId != null ? userId : ownerId;
     await this.assertValidCategoryForUser(category_id, effectiveUserId);
-    if (payment_method_id !== undefined && payment_method_id !== null) {
-      await this.assertValidPaymentMethodForUser(Number(payment_method_id), effectiveUserId);
-    }
-    await this.assertValidPaymentMethodForUser(payment_method, effectiveUserId);
+    const resolvedPm = await this._resolvePaymentMethodInput(expenseData, effectiveUserId);
+
+    const payload = {
+      ...expenseData,
+      payment_method: resolvedPm !== undefined ? resolvedPm : '',
+    };
 
     if (date) {
       const matchedWeek = await weekRepository.findWeekByDate(date, month_id, ownerId);
@@ -235,12 +282,12 @@ class ExpenseService {
         if (!newMonthOwnerId || Number(newMonthOwnerId) !== Number(ownerId)) {
           throw new AppError(404, 'Mes no encontrado');
         }
-        expenseData.week_id = matchedWeek.id;
-        expenseData.month_id = matchedWeek.month_id;
+        payload.week_id = matchedWeek.id;
+        payload.month_id = matchedWeek.month_id;
       }
     }
 
-    return await expenseRepository.createExtraExpense(expenseData);
+    return await expenseRepository.createExtraExpense(payload);
   }
 
   async updateExtraExpense(id, expenseData, userId = null) {
@@ -255,16 +302,12 @@ class ExpenseService {
     if (expenseData.category_id !== undefined && expenseData.category_id !== null) {
       await this.assertValidCategoryForUser(expenseData.category_id, effectiveUserId);
     }
-    if (expenseData.payment_method_id !== undefined && expenseData.payment_method_id !== null) {
-      await this.assertValidPaymentMethodForUser(Number(expenseData.payment_method_id), effectiveUserId);
-    }
-    if (expenseData.payment_method !== undefined) {
-      await this.assertValidPaymentMethodForUser(
-        expenseData.payment_method,
-        effectiveUserId,
-        currentExpense?.payment_method
-      );
-    }
+
+    const resolvedPm = await this._resolvePaymentMethodInput(
+      expenseData,
+      effectiveUserId,
+      currentExpense?.payment_method
+    );
 
     const { date, month_id } = expenseData;
     if (month_id != null) {
@@ -277,6 +320,9 @@ class ExpenseService {
         await this.assertDateInMonth(effectiveDate, month_id);
       }
     }
+
+    let targetMonthId = month_id ?? currentExpense?.month_id ?? null;
+    let targetWeekId = expenseData.week_id ?? currentExpense?.week_id ?? null;
 
     if (date) {
       const currentDateStr = currentExpense?.date ? String(currentExpense.date).slice(0, 10) : null;
@@ -292,15 +338,29 @@ class ExpenseService {
           if (!newMonthOwnerId || Number(newMonthOwnerId) !== Number(ownerId)) {
             throw new AppError(404, 'Mes no encontrado');
           }
-          expenseData.week_id = matchedWeek.id;
-          expenseData.month_id = matchedWeek.month_id;
-        } else if (baseMonthId != null) {
-          await this.assertDateInMonth(date, baseMonthId);
+          targetWeekId = matchedWeek.id;
+          targetMonthId = matchedWeek.month_id;
+        } else if (month_id != null) {
+          await this.assertDateInMonth(date, month_id);
+        } else {
+          throw new AppError(404, 'Mes no encontrado');
         }
       }
     }
 
-    return await expenseRepository.updateExtraExpense(id, expenseData);
+    const mergedPayload = {
+      month_id: targetMonthId,
+      week_id: targetWeekId,
+      category_id:
+        expenseData.category_id !== undefined ? expenseData.category_id : currentExpense?.category_id ?? null,
+      date: date !== undefined ? date : currentExpense?.date ? String(currentExpense.date).slice(0, 10) : null,
+      concept: expenseData.concept !== undefined ? expenseData.concept : currentExpense?.concept ?? '',
+      amount: expenseData.amount !== undefined ? expenseData.amount : currentExpense?.amount ?? 0,
+      payment_method:
+        resolvedPm !== undefined ? resolvedPm : currentExpense?.payment_method ?? null,
+    };
+
+    return await expenseRepository.updateExtraExpense(id, mergedPayload);
   }
 
   async deleteExtraExpense(id, userId = null) {
@@ -309,11 +369,6 @@ class ExpenseService {
       throw new AppError(404, 'Gasto extra no encontrado');
     }
     return await expenseRepository.deleteExtraExpense(id);
-  }
-
-  async _findWeekIdForDate(monthId, dateStr) {
-    const matchedWeek = await weekRepository.findWeekByDate(dateStr, monthId);
-    return matchedWeek ? matchedWeek.id : null;
   }
 
   async getPendingBudgetExpenses(userId) {

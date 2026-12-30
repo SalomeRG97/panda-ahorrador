@@ -1,33 +1,52 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import { useParams, useSearchParams, Link } from 'react-router-dom';
 import { ApiService } from '../../services/api.service';
+import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
-import { Category, BudgetExpense, ExtraExpense, Income, Week, MonthChallengeData, ChallengeDayProgress, RecurrenceFrequency, RecurrenceScope } from '../../types';
-import { formatCurrency } from '../../utils/formatters';
+import {
+  Category,
+  BudgetExpense,
+  ExtraExpense,
+  Income,
+  Week,
+  MonthDetails,
+  MonthCategoryWeeklyItem,
+  MonthChallengeData,
+  ChallengeDayProgress,
+  RecurrenceFrequency,
+  RecurrenceScope,
+} from '../../types';
+import { formatCurrency, getBogotaTodayISO, toSafeNumber, notifyExpensesChanged } from '../../utils/formatters';
 import { PaymentMethodSelect } from '../../components/PaymentMethodSelect';
 import { RecurrenceScopeModal } from '../../components/common/RecurrenceScopeModal';
 import { ModalPortal } from '../../components/common/ModalPortal';
+import { CategoryIcon } from '../../components/common/CategoryIcon';
 
 export const MonthLayoutPage: React.FC = () => {
   const { yearId, monthId } = useParams<{ yearId: string; monthId: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
+  const { canEdit, viewAsOwnerId } = useAuth();
 
   const yId = parseInt(yearId || '0', 10);
   const mId = parseInt(monthId || '0', 10);
 
-  const initialTab = (searchParams.get('tab') as any) || 'calendar';
+  const initialTab = searchParams.get('tab') || 'calendar';
   const [activeTab, setActiveTab] = useState<'calendar' | 'incomes' | 'summary' | 'challenge'>(
-    ['calendar', 'incomes', 'summary', 'challenge'].includes(initialTab) ? initialTab : 'calendar'
+    (['calendar', 'incomes', 'summary', 'challenge'] as const).includes(initialTab as any)
+      ? (initialTab as 'calendar' | 'incomes' | 'summary' | 'challenge')
+      : 'calendar'
   );
 
-  const [monthDetails, setMonthDetails] = useState<any>(null);
+  const [monthDetails, setMonthDetails] = useState<MonthDetails | null>(null);
   const [categories, setCategories] = useState<Category[]>([]);
   const [paymentMethods, setPaymentMethods] = useState<string[]>([]);
   const [calendarDays, setCalendarDays] = useState<{ dayNumber: number | null; dateStr: string; expenses: BudgetExpense[] }[]>([]);
-  const [weeklyBreakdown, setWeeklyBreakdown] = useState<any[]>([]);
+  const [weeklyBreakdown, setWeeklyBreakdown] = useState<MonthCategoryWeeklyItem[]>([]);
   const [challengeData, setChallengeData] = useState<MonthChallengeData | null>(null);
+  const [loadingChallenge, setLoadingChallenge] = useState(false);
 
-  const [monthSaving, setMonthSaving] = useState<number>(0);
+  const [savedMonthSaving, setSavedMonthSaving] = useState<number>(0);
+  const [savingInput, setSavingInput] = useState<string>('');
   const [savingsBalanceBefore, setSavingsBalanceBefore] = useState<number>(0);
   const [savingsWithdrawn, setSavingsWithdrawn] = useState<number>(0);
   const [totalIncomes, setTotalIncomes] = useState<number>(0);
@@ -62,14 +81,17 @@ export const MonthLayoutPage: React.FC = () => {
     }[]
   >([]);
 
-  // Modales
+  // Modales y bloqueo contra doble clic
   const [showExpenseModal, setShowExpenseModal] = useState(false);
   const [showIncomeModal, setShowIncomeModal] = useState(false);
+  const [isSavingExpense, setIsSavingExpense] = useState(false);
+  const [isSavingIncome, setIsSavingIncome] = useState(false);
+  const [isSavingSavingGoal, setIsSavingSavingGoal] = useState(false);
   const [editingIncomeId, setEditingIncomeId] = useState<number | null>(null);
   const [selectedExpense, setSelectedExpense] = useState<BudgetExpense | null>(null);
   const [editingExpenseId, setEditingExpenseId] = useState<number | null>(null);
   const [editingExpenseRecurrenceId, setEditingExpenseRecurrenceId] = useState<number | null>(null);
-  const [editingRealAmount, setEditingRealAmount] = useState<number>(0);
+  const [editingRealAmount, setEditingRealAmount] = useState<number | null>(null);
   const [recurrenceModal, setRecurrenceModal] = useState<{
     isOpen: boolean;
     action: 'edit' | 'delete';
@@ -94,32 +116,28 @@ export const MonthLayoutPage: React.FC = () => {
 
   const { success, error, warning, confirm } = useToast();
 
-  const calculateTotals = (data: any) => {
+  const calculateTotals = (data: MonthDetails) => {
     if (!data) return;
-    const incTotal = (data.incomes || []).reduce((sum: number, i: Income) => sum + parseFloat(i.amount as any || 0), 0);
+    const incTotal = (data.incomes || []).reduce((sum: number, i: Income) => sum + toSafeNumber(i.amount), 0);
     const budgetSum = (data.budgetExpenses || []).reduce(
-      (sum: number, e: BudgetExpense) => {
-        const realAmt = parseFloat(e.real_amount as any);
-        return sum + (!isNaN(realAmt) ? realAmt : 0);
-      },
+      (sum: number, e: BudgetExpense) => sum + toSafeNumber(e.real_amount),
       0
     );
-    const extraSum = (data.extraExpenses || []).reduce((sum: number, e: ExtraExpense) => sum + parseFloat(e.amount as any || 0), 0);
+    const extraSum = (data.extraExpenses || []).reduce((sum: number, e: ExtraExpense) => sum + toSafeNumber(e.amount), 0);
 
     const expTotal = budgetSum + extraSum;
-    const saving = data.saving || 0;
+    const saving = toSafeNumber(data.saving);
 
-    // Gastos pagados con ahorros: no descuentan del dinero libre del mes
     const isFromSavings = (pm?: string) => (pm || '').trim().toLowerCase() === 'retiro de ahorros';
     const withdrawn =
       (data.budgetExpenses || []).reduce(
         (sum: number, e: BudgetExpense) =>
-          sum + (isFromSavings(e.payment_method) ? parseFloat(e.real_amount as any) || 0 : 0),
+          sum + (isFromSavings(e.payment_method) ? toSafeNumber(e.real_amount) : 0),
         0
       ) +
       (data.extraExpenses || []).reduce(
         (sum: number, e: ExtraExpense) =>
-          sum + (isFromSavings(e.payment_method) ? parseFloat(e.amount as any) || 0 : 0),
+          sum + (isFromSavings(e.payment_method) ? toSafeNumber(e.amount) : 0),
         0
       );
 
@@ -193,27 +211,26 @@ export const MonthLayoutPage: React.FC = () => {
 
     // Desglose REAL (gastos reales / lo que se gastó)
     const realBreakdown = buildBreakdown((exp, isExtra) => {
-      if (isExtra) return parseFloat(exp.amount || 0);
-      const realAmt = parseFloat(exp.real_amount);
-      return !isNaN(realAmt) ? realAmt : 0;
+      if (isExtra) return toSafeNumber(exp.amount);
+      return toSafeNumber(exp.real_amount);
     });
 
     setPaymentMethodsOverall(realBreakdown.methods);
     setCategoryPaymentBreakdown(realBreakdown.categories);
 
-    // Desglose PRESUPUESTADO (solo budget_amount, sin usar real_amount)
+    // Desglose PRESUPUESTADO (estrictamente gastos presupuestados; excluye gastos extra no presupuestados)
     const budgetBreakdown = buildBreakdown((exp, isExtra) => {
-      if (isExtra) return parseFloat(exp.amount || 0);
-      return parseFloat(exp.budget_amount || 0);
+      if (isExtra) return 0;
+      return toSafeNumber(exp.budget_amount);
     });
 
     setBudgetPaymentMethodsOverall(budgetBreakdown.methods);
     setBudgetCategoryPaymentBreakdown(budgetBreakdown.categories);
   };
 
-  const generateCalendarGrid = (data: any) => {
+  const generateCalendarGrid = (data: MonthDetails) => {
     if (!data) return;
-    const year = data.month.year;
+    const year = data.month.year || new Date().getFullYear();
     const monthNum = data.month.month_number;
 
     const firstDay = new Date(year, monthNum - 1, 1).getDay();
@@ -226,26 +243,30 @@ export const MonthLayoutPage: React.FC = () => {
 
     for (let d = 1; d <= daysInMonth; d++) {
       const dateStr = `${year}-${String(monthNum).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-      const dayExpenses = (data.budgetExpenses || []).filter((e: BudgetExpense) => e.date === dateStr);
+      const dayExpenses = (data.budgetExpenses || []).filter(
+        (e: BudgetExpense) => (e.date || '').slice(0, 10) === dateStr
+      );
       days.push({ dayNumber: d, dateStr, expenses: dayExpenses });
     }
 
     setCalendarDays(days);
   };
 
-  const loadMonthData = () => {
+  const initialSummaryLoadedRef = useRef<number | null>(null);
+
+  const loadMonthData = (refreshBreakdown = true) => {
     ApiService.getMonthDetails(mId)
       .then((data) => {
         setMonthDetails(data);
-        const currentSaving = parseFloat(data.saving as any) || 0;
-        const balanceBefore = parseFloat(data.savingsBalanceBefore as any) || 0;
-        setMonthSaving(currentSaving);
+        const currentSaving = toSafeNumber(data.saving);
+        const balanceBefore = toSafeNumber(data.savingsBalanceBefore);
+        setSavedMonthSaving(currentSaving);
+        setSavingInput(currentSaving > 0 ? String(currentSaving) : '');
         setSavingsBalanceBefore(balanceBefore);
         calculateTotals(data);
         generateCalendarGrid(data);
 
-        // Refrescar weeklyBreakdown si estamos en la pestaña de resumen
-        if (activeTab === 'summary') {
+        if (refreshBreakdown && activeTab === 'summary') {
           ApiService.getMonthWeeklyCategoryBreakdown(mId).then(setWeeklyBreakdown).catch(console.error);
         }
       })
@@ -253,21 +274,30 @@ export const MonthLayoutPage: React.FC = () => {
   };
 
   useEffect(() => {
+    ApiService.getCategories().then(setCategories).catch(console.error);
+    ApiService.getPaymentMethods().then((pms) => setPaymentMethods(pms.map((p) => p.name))).catch(console.error);
+  }, [viewAsOwnerId]);
+
+  useEffect(() => {
     if (mId) {
-      loadMonthData();
-      ApiService.getCategories().then(setCategories).catch(console.error);
-      ApiService.getPaymentMethods().then((pms) => setPaymentMethods(pms.map((p) => p.name))).catch(console.error);
+      initialSummaryLoadedRef.current = null;
+      loadMonthData(false);
     }
-  }, [mId]);
+  }, [mId, viewAsOwnerId]);
 
   useEffect(() => {
     if (activeTab === 'summary' && mId) {
+      initialSummaryLoadedRef.current = mId;
       ApiService.getMonthWeeklyCategoryBreakdown(mId).then(setWeeklyBreakdown).catch(console.error);
     }
     if (activeTab === 'challenge' && mId) {
-      ApiService.getMonthChallenge(mId).then(setChallengeData).catch(console.error);
+      setLoadingChallenge(true);
+      ApiService.getMonthChallenge(mId)
+        .then(setChallengeData)
+        .catch(() => setChallengeData(null))
+        .finally(() => setLoadingChallenge(false));
     }
-  }, [activeTab, mId]);
+  }, [activeTab, mId, viewAsOwnerId]);
 
   const handleTabChange = (tab: 'calendar' | 'incomes' | 'summary' | 'challenge') => {
     setActiveTab(tab);
@@ -287,7 +317,7 @@ export const MonthLayoutPage: React.FC = () => {
   };
 
   const toggleChallengeDay = async (day: ChallengeDayProgress) => {
-    if (!challengeData) return;
+    if (!canEdit || !challengeData) return;
     const newCompleted = !day.completed;
     try {
       await ApiService.updateChallengeProgress(challengeData.challenge.month_challenge_id!, day.day, newCompleted);
@@ -308,10 +338,11 @@ export const MonthLayoutPage: React.FC = () => {
   };
 
   const openExpenseModal = (dateStr: string) => {
+    if (!canEdit) return;
     setSelectedExpense(null);
     setEditingExpenseId(null);
     setEditingExpenseRecurrenceId(null);
-    setEditingRealAmount(0);
+    setEditingRealAmount(null);
     setNewExpense({
       month_id: mId,
       date: dateStr,
@@ -324,36 +355,40 @@ export const MonthLayoutPage: React.FC = () => {
   };
 
   const openEditExpenseModal = (exp: BudgetExpense) => {
+    if (!canEdit) return;
     setSelectedExpense(null);
     setEditingExpenseId(exp.id || null);
     setEditingExpenseRecurrenceId(exp.recurrence_id || null);
-    setEditingRealAmount(parseFloat(exp.real_amount as any) || 0);
+    setEditingRealAmount(
+      exp.real_amount === null || exp.real_amount === undefined ? null : toSafeNumber(exp.real_amount)
+    );
     setNewExpense({
       month_id: mId,
       date: (exp.date || '').slice(0, 10),
       category_id: exp.category_id || categories[0]?.id || 1,
       concept: exp.concept,
-      budget_amount: parseFloat(exp.budget_amount as any) || 0,
+      budget_amount: toSafeNumber(exp.budget_amount),
       payment_method: exp.payment_method || '',
     });
     setShowExpenseModal(true);
   };
 
-  // Fecha por defecto al agregar desde la vista lista: hoy si está dentro del mes, si no el día 1
+  // Fecha por defecto dentro del mes consultado usando hora de Colombia (America/Bogota)
   const defaultDateForMonth = () => {
+    if (!monthDetails?.month) return getBogotaTodayISO();
     const y = monthDetails.month.year;
     const m = String(monthDetails.month.month_number).padStart(2, '0');
-    const today = new Date();
-    const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+    const todayStr = getBogotaTodayISO();
     return todayStr.startsWith(`${y}-${m}`) ? todayStr : `${y}-${m}-01`;
   };
 
-  const saveBudgetExpense = async () => {
-    if (!newExpense.concept || !newExpense.budget_amount) {
-      warning('Por favor ingresa concepto y monto');
+  const saveBudgetExpense = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!canEdit || isSavingExpense) return;
+    if (!newExpense.concept?.trim() || !(Number(newExpense.budget_amount) > 0)) {
+      warning('Por favor ingresa concepto y un monto mayor a 0');
       return;
     }
-    // Si estamos editando un gasto que forma parte de una serie recurrente
     if (editingExpenseId && editingExpenseRecurrenceId) {
       setRecurrenceModal({
         isOpen: true,
@@ -368,14 +403,17 @@ export const MonthLayoutPage: React.FC = () => {
   };
 
   const executeSaveBudgetExpense = async (scope: RecurrenceScope = 'single') => {
+    if (!canEdit || isSavingExpense) return;
+    setIsSavingExpense(true);
     try {
       if (editingExpenseId) {
+        const { month_id, ...editableFields } = newExpense;
         await ApiService.updateBudgetExpense(
           editingExpenseId,
           {
-            ...newExpense,
+            ...editableFields,
             real_amount: editingRealAmount,
-          } as BudgetExpense,
+          } as Partial<BudgetExpense>,
           scope
         );
         if (scope === 'all') {
@@ -393,14 +431,17 @@ export const MonthLayoutPage: React.FC = () => {
       setEditingExpenseId(null);
       setEditingExpenseRecurrenceId(null);
       setRecurrenceModal((prev) => ({ ...prev, isOpen: false }));
+      notifyExpensesChanged();
       loadMonthData();
     } catch (err: any) {
       error(err.response?.data?.message || 'Error al guardar gasto');
+    } finally {
+      setIsSavingExpense(false);
     }
   };
 
   const deleteBudgetExpense = async (exp: { id?: number; recurrence_id?: number | null; concept?: string; date?: string }) => {
-    if (!exp.id) return;
+    if (!canEdit || !exp.id) return;
     if (exp.recurrence_id) {
       setRecurrenceModal({
         isOpen: true,
@@ -428,6 +469,7 @@ export const MonthLayoutPage: React.FC = () => {
       }
       setSelectedExpense(null);
       setRecurrenceModal((prev) => ({ ...prev, isOpen: false }));
+      notifyExpensesChanged();
       loadMonthData();
     } catch (err: any) {
       error(err.response?.data?.message || 'Error al eliminar gasto');
@@ -443,26 +485,31 @@ export const MonthLayoutPage: React.FC = () => {
   };
 
   const openIncomeModal = (inc?: Income) => {
-    const today = new Date().toISOString().split('T')[0];
+    if (!canEdit) return;
+    const defaultDate = defaultDateForMonth();
     if (inc && inc.id) {
       setEditingIncomeId(inc.id);
-      const formattedDate = inc.date ? inc.date.split('T')[0] : today;
-      setNewIncome({ month_id: mId, date: formattedDate, concept: inc.concept, amount: inc.amount });
+      const formattedDate = inc.date ? String(inc.date).slice(0, 10) : defaultDate;
+      setNewIncome({ month_id: mId, date: formattedDate, concept: inc.concept, amount: toSafeNumber(inc.amount) });
     } else {
       setEditingIncomeId(null);
-      setNewIncome({ month_id: mId, date: today, concept: '', amount: 0 });
+      setNewIncome({ month_id: mId, date: defaultDate, concept: '', amount: 0 });
     }
     setShowIncomeModal(true);
   };
 
-  const saveIncome = async () => {
-    if (!newIncome.concept || !newIncome.amount) {
-      warning('Por favor ingresa concepto y valor del ingreso');
+  const saveIncome = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!canEdit || isSavingIncome) return;
+    if (!newIncome.concept?.trim() || !(Number(newIncome.amount) > 0)) {
+      warning('Por favor ingresa concepto y un valor mayor a 0');
       return;
     }
+    setIsSavingIncome(true);
     try {
       if (editingIncomeId) {
-        await ApiService.updateIncome(editingIncomeId, newIncome as Income);
+        const { month_id, ...editableIncome } = newIncome;
+        await ApiService.updateIncome(editingIncomeId, editableIncome);
         success('Ingreso actualizado 💰');
       } else {
         await ApiService.createIncome(newIncome as Income);
@@ -473,12 +520,14 @@ export const MonthLayoutPage: React.FC = () => {
       loadMonthData();
     } catch (err: any) {
       error(err.response?.data?.message || 'Error al guardar ingreso');
+    } finally {
+      setIsSavingIncome(false);
     }
   };
 
   const deleteIncome = async (id?: number) => {
-    if (!id) {
-      error('ID de ingreso no válido');
+    if (!canEdit || !id) {
+      if (!id) error('ID de ingreso no válido');
       return;
     }
     const confirmed = await confirm('¿Deseas eliminar este ingreso?');
@@ -493,13 +542,23 @@ export const MonthLayoutPage: React.FC = () => {
     }
   };
 
-  const saveMonthSaving = async () => {
+  const saveMonthSaving = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!canEdit || isSavingSavingGoal) return;
+    const parsedSaving = savingInput.trim() === '' ? 0 : parseFloat(savingInput);
+    if (!Number.isFinite(parsedSaving) || parsedSaving < 0) {
+      warning('El monto de ahorro debe ser 0 o mayor');
+      return;
+    }
+    setIsSavingSavingGoal(true);
     try {
-      await ApiService.setMonthSaving(mId, monthSaving);
+      await ApiService.setMonthSaving(mId, parsedSaving);
       success('Meta de ahorro guardada 🪙');
       loadMonthData();
     } catch (err: any) {
       error(err.response?.data?.message || 'Error al guardar ahorro');
+    } finally {
+      setIsSavingSavingGoal(false);
     }
   };
 
@@ -596,14 +655,16 @@ export const MonthLayoutPage: React.FC = () => {
                   {(monthDetails.budgetExpenses || []).length} gastos · Presupuestado:{' '}
                   {formatCurrency(
                     (monthDetails.budgetExpenses || []).reduce(
-                      (s: number, e: BudgetExpense) => s + (parseFloat(e.budget_amount as any) || 0),
+                      (s: number, e: BudgetExpense) => s + toSafeNumber(e.budget_amount),
                       0
                     )
                   )}
                 </strong>
-                <button onClick={() => openExpenseModal(defaultDateForMonth())} className="btn-pastel btn-primary-pastel">
-                  <i className="fa-solid fa-plus"></i> Agregar Gasto
-                </button>
+                {canEdit && (
+                  <button onClick={() => openExpenseModal(defaultDateForMonth())} className="btn-pastel btn-primary-pastel">
+                    <i className="fa-solid fa-plus"></i> Agregar Gasto
+                  </button>
+                )}
               </div>
               <div className="table-responsive">
                 <table className="data-table">
@@ -615,7 +676,7 @@ export const MonthLayoutPage: React.FC = () => {
                       <th>Medio de Pago</th>
                       <th>Presupuestado</th>
                       <th>Real</th>
-                      <th>Acciones</th>
+                      {canEdit && <th>Acciones</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -626,34 +687,53 @@ export const MonthLayoutPage: React.FC = () => {
                           <td>{(exp.date || '').slice(0, 10)}</td>
                           <td>
                             <span className="badge-category" style={{ backgroundColor: exp.category_color }}>
-                              {exp.category_icon} {exp.category_name}
+                              <CategoryIcon icon={exp.category_icon} /> {exp.category_name}
                             </span>
                           </td>
                           <td>{exp.recurrence_id ? '🔁 ' : ''}{exp.concept}</td>
                           <td>{exp.payment_method || '—'}</td>
                           <td className="font-bold">{formatCurrency(exp.budget_amount)}</td>
-                          <td>{formatCurrency(exp.real_amount || 0)}</td>
                           <td>
-                            <button
-                              onClick={() => openEditExpenseModal(exp)}
-                              className="btn-pastel btn-secondary-pastel"
-                              title="Editar"
-                            >
-                              <i className="fa-solid fa-pen"></i>
-                            </button>{' '}
-                            <button
-                              onClick={() => deleteBudgetExpense(exp)}
-                              className="btn-pastel btn-delete-sm"
-                              title="Eliminar"
-                            >
-                              <i className="fa-solid fa-trash"></i>
-                            </button>
+                            {exp.real_amount === null || exp.real_amount === undefined ? (
+                              <span
+                                style={{
+                                  fontSize: '0.78rem',
+                                  padding: '2px 8px',
+                                  borderRadius: '10px',
+                                  background: '#FFF4E5',
+                                  color: '#B45309',
+                                  fontWeight: 600,
+                                }}
+                              >
+                                ⏳ Pendiente
+                              </span>
+                            ) : (
+                              formatCurrency(exp.real_amount)
+                            )}
                           </td>
+                          {canEdit && (
+                            <td>
+                              <button
+                                onClick={() => openEditExpenseModal(exp)}
+                                className="btn-pastel btn-secondary-pastel"
+                                title="Editar"
+                              >
+                                <i className="fa-solid fa-pen"></i>
+                              </button>{' '}
+                              <button
+                                onClick={() => deleteBudgetExpense(exp)}
+                                className="btn-pastel btn-delete-sm"
+                                title="Eliminar"
+                              >
+                                <i className="fa-solid fa-trash"></i>
+                              </button>
+                            </td>
+                          )}
                         </tr>
                       ))}
                     {(monthDetails.budgetExpenses || []).length === 0 && (
                       <tr>
-                        <td colSpan={7} style={{ textAlign: 'center', opacity: 0.7 }}>
+                        <td colSpan={canEdit ? 7 : 6} style={{ textAlign: 'center', opacity: 0.7 }}>
                           Aún no hay gastos presupuestados este mes
                         </td>
                       </tr>
@@ -679,8 +759,8 @@ export const MonthLayoutPage: React.FC = () => {
               {calendarDays.map((dayCell, index) => (
                 <div
                   key={`${dayCell.dateStr}_${index}`}
-                  className={`calendar-day-cell ${!dayCell.dateStr ? 'empty-day' : ''}`}
-                  onClick={() => dayCell.dateStr && openExpenseModal(dayCell.dateStr)}
+                  className={`calendar-day-cell ${!dayCell.dateStr || !canEdit ? 'empty-day' : ''}`}
+                  onClick={() => dayCell.dateStr && canEdit && openExpenseModal(dayCell.dateStr)}
                 >
                   {dayCell.dayNumber && <div className="day-number">{dayCell.dayNumber}</div>}
                   <div className="day-expenses">
@@ -688,13 +768,22 @@ export const MonthLayoutPage: React.FC = () => {
                       <div
                         key={exp.id}
                         className="expense-tag"
-                        style={{ backgroundColor: exp.category_color }}
+                        style={{ backgroundColor: exp.category_color, cursor: 'pointer' }}
+                        role="button"
+                        tabIndex={0}
                         onClick={(e) => {
                           e.stopPropagation();
                           setSelectedExpense(exp);
                         }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setSelectedExpense(exp);
+                          }
+                        }}
                       >
-                        <span className="exp-icon">{exp.category_icon}</span>
+                        <span className="exp-icon"><CategoryIcon icon={exp.category_icon} /></span>
                         <span className="exp-concept">{exp.recurrence_id ? '🔁 ' : ''}{exp.concept}</span>
                         <span className="exp-amount">{formatCurrency(exp.budget_amount)}</span>
                       </div>
@@ -715,9 +804,11 @@ export const MonthLayoutPage: React.FC = () => {
             <div className="incomes-main">
               <div className="section-title-row">
                 <h3>Ingresos del Mes</h3>
-                <button onClick={() => openIncomeModal()} className="btn-pastel btn-primary-pastel">
-                  <i className="fa-solid fa-plus"></i> Agregar Ingreso
-                </button>
+                {canEdit && (
+                  <button onClick={() => openIncomeModal()} className="btn-pastel btn-primary-pastel">
+                    <i className="fa-solid fa-plus"></i> Agregar Ingreso
+                  </button>
+                )}
               </div>
 
               <div className="table-responsive">
@@ -727,39 +818,41 @@ export const MonthLayoutPage: React.FC = () => {
                       <th>Fecha</th>
                       <th>Concepto</th>
                       <th>Valor</th>
-                      <th>Acciones</th>
+                      {canEdit && <th>Acciones</th>}
                     </tr>
                   </thead>
                   <tbody>
                     {monthDetails.incomes?.map((inc: Income) => (
                       <tr key={inc.id}>
-                        <td>{inc.date ? inc.date.split('T')[0] : ''}</td>
+                        <td>{inc.date ? String(inc.date).slice(0, 10) : ''}</td>
                         <td><strong>{inc.concept}</strong></td>
                         <td className="text-green">{formatCurrency(inc.amount)}</td>
-                        <td>
-                          <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                            <button
-                              onClick={() => openIncomeModal(inc)}
-                              className="btn-pastel btn-secondary-pastel"
-                              style={{ padding: '6px 10px', fontSize: '0.85rem' }}
-                              title="Editar Ingreso"
-                            >
-                              <i className="fa-solid fa-pen"></i>
-                            </button>
-                            <button
-                              onClick={() => deleteIncome(inc.id)}
-                              className="btn-icon-danger"
-                              title="Eliminar Ingreso"
-                            >
-                              <i className="fa-solid fa-trash"></i>
-                            </button>
-                          </div>
-                        </td>
+                        {canEdit && (
+                          <td>
+                            <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                              <button
+                                onClick={() => openIncomeModal(inc)}
+                                className="btn-pastel btn-secondary-pastel"
+                                style={{ padding: '6px 10px', fontSize: '0.85rem' }}
+                                title="Editar Ingreso"
+                              >
+                                <i className="fa-solid fa-pen"></i>
+                              </button>
+                              <button
+                                onClick={() => deleteIncome(inc.id)}
+                                className="btn-icon-danger"
+                                title="Eliminar Ingreso"
+                              >
+                                <i className="fa-solid fa-trash"></i>
+                              </button>
+                            </div>
+                          </td>
+                        )}
                       </tr>
                     ))}
                     {(!monthDetails.incomes || monthDetails.incomes.length === 0) && (
                       <tr>
-                        <td colSpan={4} className="text-center">No has registrado ingresos aún.</td>
+                        <td colSpan={canEdit ? 4 : 3} className="text-center">No has registrado ingresos aún.</td>
                       </tr>
                     )}
                   </tbody>
@@ -771,22 +864,31 @@ export const MonthLayoutPage: React.FC = () => {
             <div className="savings-card card-pastel">
               <div className="savings-icon">🪙</div>
               <h3>Ahorro del Mes</h3>
-              <p>Define o edita el monto que apartas para el ahorro en este mes:</p>
-              <div className="saving-input-group">
-                <span className="currency-symbol">$</span>
-                <input
-                  type="number"
-                  value={monthSaving || ''}
-                  onChange={(e) => setMonthSaving(parseFloat(e.target.value) || 0)}
-                  placeholder="0"
-                  className="form-input"
-                />
-                <button onClick={saveMonthSaving} className="btn-pastel btn-primary-pastel">
-                  <i className="fa-solid fa-floppy-disk"></i> Guardar
-                </button>
-              </div>
+              <p>
+                {canEdit
+                  ? 'Define o edita el monto que apartas para el ahorro en este mes:'
+                  : 'Monto apartado para el ahorro en este mes:'}
+              </p>
+              {canEdit && (
+                <form onSubmit={saveMonthSaving} className="saving-input-group">
+                  <span className="currency-symbol">$</span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={savingInput}
+                    onChange={(e) => setSavingInput(e.target.value)}
+                    placeholder="0"
+                    className="form-input"
+                    aria-label="Meta de ahorro del mes"
+                  />
+                  <button type="submit" className="btn-pastel btn-primary-pastel" disabled={isSavingSavingGoal}>
+                    <i className="fa-solid fa-floppy-disk"></i> {isSavingSavingGoal ? 'Guardando...' : 'Guardar'}
+                  </button>
+                </form>
+              )}
 
-              {/* DESGLOSE CLARO DE AHORROS Y SALDO */}
+              {/* DESGLOSE CLARO DE AHORROS Y SALDO (usa savedMonthSaving confirmado en BD) */}
               <div style={{ marginTop: '16px', padding: '14px', background: '#FFF9FA', borderRadius: '12px', border: '1.5px solid #F4C430', display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '0.88rem', width: '100%', boxSizing: 'border-box' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', color: '#6A5B7B' }}>
                   <span>📦 Saldo de meses anteriores:</span>
@@ -796,7 +898,7 @@ export const MonthLayoutPage: React.FC = () => {
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', color: '#6A5B7B' }}>
                   <span>➕ Aportado este mes:</span>
-                  <strong style={{ color: '#4E9F76' }}>+{formatCurrency(Number(monthSaving))}</strong>
+                  <strong style={{ color: '#4E9F76' }}>+{formatCurrency(Number(savedMonthSaving))}</strong>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', color: '#6A5B7B' }}>
                   <span>➖ Retirado con "Retiro de ahorros":</span>
@@ -805,21 +907,48 @@ export const MonthLayoutPage: React.FC = () => {
                 <hr style={{ border: 'none', borderTop: '1px dashed #F4A6C1', margin: '4px 0' }} />
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', color: '#8C7B99' }}>
                   <span>Movimiento neto solo de este mes:</span>
-                  <span style={{ fontWeight: 600, color: (Number(monthSaving) - Number(savingsWithdrawn)) >= 0 ? '#4E9F76' : '#D4566A' }}>
-                    {formatCurrency(Number(monthSaving) - Number(savingsWithdrawn))}
+                  <span style={{ fontWeight: 600, color: (Number(savedMonthSaving) - Number(savingsWithdrawn)) >= 0 ? '#4E9F76' : '#D4566A' }}>
+                    {formatCurrency(Number(savedMonthSaving) - Number(savingsWithdrawn))}
                   </span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.95rem', fontWeight: 700, marginTop: '2px', alignItems: 'center' }}>
                   <span style={{ color: '#B8860B' }}>💰 Saldo Total en Alcancía:</span>
-                  <strong style={{ color: (Number(savingsBalanceBefore) + Number(monthSaving) - Number(savingsWithdrawn)) >= 0 ? '#4E9F76' : '#D4566A', fontSize: '1.05rem' }}>
-                    {formatCurrency(Number(savingsBalanceBefore) + Number(monthSaving) - Number(savingsWithdrawn))}
+                  <strong style={{ color: (Number(savingsBalanceBefore) + Number(savedMonthSaving) - Number(savingsWithdrawn)) >= 0 ? '#4E9F76' : '#D4566A', fontSize: '1.05rem' }}>
+                    {formatCurrency(Number(savingsBalanceBefore) + Number(savedMonthSaving) - Number(savingsWithdrawn))}
                   </strong>
                 </div>
               </div>
 
-              <p style={{ fontSize: '0.75rem', margin: '8px 0 0 0', opacity: 0.75 }}>
-                💡 Puedes cambiar el valor ahorrado arriba y hacer clic en <strong>Guardar</strong> cuando lo desees.
-              </p>
+              {(Number(savingsBalanceBefore) + Number(savedMonthSaving) - Number(savingsWithdrawn)) < 0 && (
+                <div
+                  role="alert"
+                  style={{
+                    marginTop: '8px',
+                    padding: '10px 12px',
+                    background: '#FFF1F2',
+                    border: '1px solid #FDA4AF',
+                    borderRadius: '10px',
+                    color: '#9F1239',
+                    fontSize: '0.8rem',
+                    textAlign: 'left',
+                    width: '100%',
+                    boxSizing: 'border-box',
+                  }}
+                >
+                  ⚠️ <strong>Atención:</strong> Los retiros marcados como <em>"Retiro de ahorros"</em> superan el saldo acumulado en tu alcancía por{' '}
+                  <strong>
+                    {formatCurrency(
+                      Math.abs(Number(savingsBalanceBefore) + Number(savedMonthSaving) - Number(savingsWithdrawn))
+                    )}
+                  </strong>.
+                </div>
+              )}
+
+              {canEdit && (
+                <p style={{ fontSize: '0.75rem', margin: '8px 0 0 0', opacity: 0.75 }}>
+                  💡 Puedes cambiar el valor ahorrado arriba y hacer clic en <strong>Guardar</strong> cuando lo desees.
+                </p>
+              )}
             </div>
           </div>
         </div>
@@ -846,7 +975,7 @@ export const MonthLayoutPage: React.FC = () => {
                   <tr key={catRow.categoryId}>
                     <td className="category-title-cell">
                       <span className="badge-category" style={{ backgroundColor: catRow.categoryColor }}>
-                        {catRow.categoryIcon} {catRow.categoryName}
+                        <CategoryIcon icon={catRow.categoryIcon} /> {catRow.categoryName}
                       </span>
                     </td>
                     {catRow.weeks?.map((w: any, idx: number) => (
@@ -871,11 +1000,11 @@ export const MonthLayoutPage: React.FC = () => {
             </div>
             <div className="total-box bg-ahorros" style={{ minWidth: 0, overflow: 'hidden' }}>
               <span style={{ fontSize: '0.82rem', fontWeight: 600, letterSpacing: '-0.2px' }}>Ahorro del Mes</span>
-              <strong style={{ fontSize: '1.05rem', color: (Number(monthSaving) - Number(savingsWithdrawn)) >= 0 ? '#1E4E36' : '#D4566A' }}>
-                {formatCurrency(Number(monthSaving) - Number(savingsWithdrawn))}
+              <strong style={{ fontSize: '1.05rem', color: (Number(savedMonthSaving) - Number(savingsWithdrawn)) >= 0 ? '#1E4E36' : '#D4566A' }}>
+                {formatCurrency(Number(savedMonthSaving) - Number(savingsWithdrawn))}
               </strong>
               <span style={{ fontSize: '0.72rem', color: '#6A5B7B', marginTop: '2px', background: 'rgba(244, 196, 48, 0.25)', padding: '2px 6px', borderRadius: '6px', whiteSpace: 'nowrap' }}>
-                Alcancía: {formatCurrency(Number(savingsBalanceBefore) + Number(monthSaving) - Number(savingsWithdrawn))}
+                Alcancía: {formatCurrency(Number(savingsBalanceBefore) + Number(savedMonthSaving) - Number(savingsWithdrawn))}
               </span>
             </div>
             <div className="total-box" style={{ background: '#A8D8EA', color: '#1E4B5E' }}>
@@ -916,7 +1045,7 @@ export const MonthLayoutPage: React.FC = () => {
                     >
                       <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
                         <span className="badge-category" style={{ backgroundColor: catRow.categoryColor }}>
-                          {catRow.categoryIcon} {catRow.categoryName}
+                          <CategoryIcon icon={catRow.categoryIcon} /> {catRow.categoryName}
                         </span>
                         <span style={{ fontSize: '0.85rem', color: '#8C7B99', fontWeight: 600 }}>({catRow.methods.length} medios de pago)</span>
                       </div>
@@ -1001,7 +1130,7 @@ export const MonthLayoutPage: React.FC = () => {
                         >
                           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
                             <span className="badge-category" style={{ backgroundColor: catRow.categoryColor }}>
-                              {catRow.categoryIcon} {catRow.categoryName}
+                              <CategoryIcon icon={catRow.categoryIcon} /> {catRow.categoryName}
                             </span>
                             <span style={{ fontSize: '0.85rem', color: '#8C7B99', fontWeight: 600 }}>({catRow.methods.length} medios de pago)</span>
                           </div>
@@ -1042,81 +1171,113 @@ export const MonthLayoutPage: React.FC = () => {
       )}
 
       {/* PESTAÑA 4: RETO INTERACTIVO */}
-      {activeTab === 'challenge' && challengeData && (
+      {activeTab === 'challenge' && (
         <div className="tab-content card-pastel">
-          <div className="challenge-header">
-            <span className="challenge-icon-big">{challengeData.challenge.icon}</span>
-            <div>
-              <h2 className="chinese-title">{challengeData.challenge.title}</h2>
-              <p className="challenge-desc">{challengeData.challenge.description}</p>
+          {loadingChallenge ? (
+            <div style={{ textAlign: 'center', padding: '40px 16px', color: '#D4566A' }}>
+              <i className="fa-solid fa-spinner fa-spin" style={{ fontSize: '1.8rem' }}></i>
+              <p>Cargando reto del mes...</p>
             </div>
-          </div>
-
-          <div className="progress-bar-wrapper">
-            <div className="progress-text">
-              <span>Progreso: {challengeData.stats.completedDays} de {challengeData.stats.totalDays} días</span>
-              <strong>{challengeData.stats.percentage}%</strong>
-            </div>
-            <div className="progress-track">
-              <div className="progress-fill" style={{ width: `${challengeData.stats.percentage}%` }}></div>
-            </div>
-          </div>
-
-          <div className="challenge-days-grid">
-            {challengeData.progress.map((day) => (
-              <div
-                key={day.day}
-                className={`challenge-day-card ${day.completed ? 'completed' : ''}`}
-                onClick={() => toggleChallengeDay(day)}
-              >
-                <span className="day-num">Día {day.day}</span>
-                <span className="check-icon">{day.completed ? '🌸 Listo' : '⚪'}</span>
+          ) : challengeData ? (
+            <>
+              <div className="challenge-header">
+                <span className="challenge-icon-big">{challengeData.challenge.icon}</span>
+                <div>
+                  <h2 className="chinese-title">{challengeData.challenge.title}</h2>
+                  <p className="challenge-desc">{challengeData.challenge.description}</p>
+                </div>
               </div>
-            ))}
-          </div>
+
+              <div className="progress-bar-wrapper">
+                <div className="progress-text">
+                  <span>Progreso: {challengeData.stats.completedDays} de {challengeData.stats.totalDays} días</span>
+                  <strong>{challengeData.stats.percentage}%</strong>
+                </div>
+                <div className="progress-track">
+                  <div className="progress-fill" style={{ width: `${challengeData.stats.percentage}%` }}></div>
+                </div>
+              </div>
+
+              <div className="challenge-days-grid">
+                {challengeData.progress.map((day) => (
+                  <button
+                    type="button"
+                    key={day.day}
+                    className={`challenge-day-card ${day.completed ? 'completed' : ''}`}
+                    onClick={() => toggleChallengeDay(day)}
+                    disabled={!canEdit}
+                    aria-pressed={day.completed}
+                    style={{ fontFamily: 'inherit', cursor: canEdit ? 'pointer' : 'default' }}
+                  >
+                    <span className="day-num">Día {day.day}</span>
+                    <span className="check-icon">{day.completed ? '🌸 Listo' : '⚪'}</span>
+                  </button>
+                ))}
+              </div>
+            </>
+          ) : (
+            <p style={{ textAlign: 'center', color: '#8C7B99', padding: '28px 12px' }}>
+              No hay reto asignado a este mes.
+            </p>
+          )}
         </div>
       )}
 
-      {/* MODAL CREAR GASTO EN CALENDARIO */}
-      {showExpenseModal && (
-        <ModalPortal isOpen={showExpenseModal}>
+      {/* MODAL CREAR / EDITAR GASTO EN CALENDARIO */}
+      {canEdit && showExpenseModal && (
+        <ModalPortal isOpen={showExpenseModal} onClose={() => setShowExpenseModal(false)}>
           <div className="modal-overlay" onClick={() => setShowExpenseModal(false)}>
-            <div className="modal-card card-pastel" onClick={(e) => e.stopPropagation()}>
-              <div className="modal-header">
-                <h3>{editingExpenseId ? '✏️ Editar Gasto Presupuestado' : '🌸 Agregar Gasto Presupuestado'}</h3>
+            <form
+              className="modal-card card-pastel"
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={saveBudgetExpense}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="month-expense-modal-title"
+            >
+              <div className="modal-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <h3 id="month-expense-modal-title">
+                  {editingExpenseId ? '✏️ Editar Gasto Presupuestado' : '🌸 Agregar Gasto Presupuestado'}
+                </h3>
+                <button type="button" onClick={() => setShowExpenseModal(false)} className="close-btn" aria-label="Cerrar" style={{ background: 'none', border: 'none', fontSize: '1.6rem', cursor: 'pointer', color: '#888' }}>&times;</button>
               </div>
               <div className="modal-body">
                 <div className="form-group">
-                  <label>Fecha:</label>
+                  <label htmlFor="monthExpDate">Fecha:</label>
                   <input
+                    id="monthExpDate"
                     type="date"
                     value={newExpense.date || ''}
                     onChange={(e) => setNewExpense({ ...newExpense, date: e.target.value })}
                     className="form-input"
+                    required
                   />
                 </div>
                 <div className="form-group">
-                  <label>Categoría:</label>
+                  <label htmlFor="monthExpCat">Categoría:</label>
                   <select
+                    id="monthExpCat"
                     value={newExpense.category_id || categories[0]?.id}
-                    onChange={(e) => setNewExpense({ ...newExpense, category_id: parseInt(e.target.value) })}
+                    onChange={(e) => setNewExpense({ ...newExpense, category_id: parseInt(e.target.value, 10) })}
                     className="form-input"
                   >
                     {categories.map((c) => (
                       <option key={c.id} value={c.id}>
-                        {c.icon} {c.name}
+                        {c.icon?.startsWith('fa-') ? '🏷️' : c.icon} {c.name}
                       </option>
                     ))}
                   </select>
                 </div>
                 <div className="form-group">
-                  <label>Concepto / Detalle:</label>
+                  <label htmlFor="monthExpConcept">Concepto / Detalle:</label>
                   <input
+                    id="monthExpConcept"
                     type="text"
                     value={newExpense.concept || ''}
                     onChange={(e) => setNewExpense({ ...newExpense, concept: e.target.value })}
                     placeholder="Ej: Servicio de luz"
                     className="form-input"
+                    required
                   />
                 </div>
                 <div className="form-group">
@@ -1131,8 +1292,9 @@ export const MonthLayoutPage: React.FC = () => {
                 {!editingExpenseId && (
                   <>
                     <div className="form-group">
-                      <label>Repetir:</label>
+                      <label htmlFor="monthExpRecurrence">Repetir:</label>
                       <select
+                        id="monthExpRecurrence"
                         value={newExpense.recurrence?.frequency || ''}
                         onChange={(e) =>
                           setNewExpense({
@@ -1154,8 +1316,9 @@ export const MonthLayoutPage: React.FC = () => {
                     </div>
                     {newExpense.recurrence && (
                       <div className="form-group">
-                        <label>Repetir hasta (opcional):</label>
+                        <label htmlFor="monthExpRecEnd">Repetir hasta (opcional):</label>
                         <input
+                          id="monthExpRecEnd"
                           type="date"
                           value={newExpense.recurrence.end_date || ''}
                           min={newExpense.date || undefined}
@@ -1175,42 +1338,53 @@ export const MonthLayoutPage: React.FC = () => {
                   </>
                 )}
                 <div className="form-group">
-                  <label>Monto Presupuestado ($):</label>
+                  <label htmlFor="monthExpAmount">Monto Presupuestado ($):</label>
                   <input
+                    id="monthExpAmount"
                     type="number"
+                    min="0"
+                    step="any"
                     value={newExpense.budget_amount || ''}
                     onChange={(e) => setNewExpense({ ...newExpense, budget_amount: parseFloat(e.target.value) || 0 })}
                     className="form-input"
+                    required
                   />
                 </div>
               </div>
               <div className="modal-footer">
-                <button onClick={() => setShowExpenseModal(false)} className="btn-pastel btn-secondary-pastel">
+                <button type="button" onClick={() => setShowExpenseModal(false)} className="btn-pastel btn-secondary-pastel" disabled={isSavingExpense}>
                   Cancelar
                 </button>
-                <button onClick={saveBudgetExpense} className="btn-pastel btn-primary-pastel">
-                  {editingExpenseId ? 'Guardar Cambios' : 'Guardar Gasto'}
+                <button type="submit" className="btn-pastel btn-primary-pastel" disabled={isSavingExpense}>
+                  {isSavingExpense ? 'Guardando...' : editingExpenseId ? 'Guardar Cambios' : 'Guardar Gasto'}
                 </button>
               </div>
-            </div>
+            </form>
           </div>
         </ModalPortal>
       )}
 
       {/* POPUP DETALLE DE GASTO */}
       {selectedExpense && (
-        <ModalPortal isOpen={!!selectedExpense}>
+        <ModalPortal isOpen={!!selectedExpense} onClose={() => setSelectedExpense(null)}>
           <div className="modal-overlay" onClick={() => setSelectedExpense(null)}>
-            <div className="modal-card card-pastel" onClick={(e) => e.stopPropagation()}>
-              <div className="modal-header">
-                <h3>Detalle del Gasto</h3>
+            <div
+              className="modal-card card-pastel"
+              onClick={(e) => e.stopPropagation()}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="selected-expense-title"
+            >
+              <div className="modal-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <h3 id="selected-expense-title">Detalle del Gasto</h3>
+                <button type="button" onClick={() => setSelectedExpense(null)} className="close-btn" aria-label="Cerrar" style={{ background: 'none', border: 'none', fontSize: '1.6rem', cursor: 'pointer', color: '#888' }}>&times;</button>
               </div>
               <div className="modal-body">
                 <div className="badge-category" style={{ backgroundColor: selectedExpense.category_color }}>
-                  {selectedExpense.category_icon} {selectedExpense.category_name}
+                  <CategoryIcon icon={selectedExpense.category_icon} /> {selectedExpense.category_name}
                 </div>
                 <h2 style={{ marginTop: '12px' }}>{selectedExpense.concept}</h2>
-                <p>Fecha: <strong>{selectedExpense.date}</strong></p>
+                <p>Fecha: <strong>{(selectedExpense.date || '').slice(0, 10)}</strong></p>
                 {selectedExpense.recurrence_id && (
                   <p>Repetición: <strong>🔁 Recurrente</strong></p>
                 )}
@@ -1218,17 +1392,26 @@ export const MonthLayoutPage: React.FC = () => {
                   <p>Medio de Pago: <strong>{selectedExpense.payment_method}</strong></p>
                 )}
                 <p>Monto Presupuestado: <strong>{formatCurrency(selectedExpense.budget_amount)}</strong></p>
-                {selectedExpense.real_amount !== undefined && (
-                  <p>Monto Real: <strong>{formatCurrency(selectedExpense.real_amount)}</strong></p>
-                )}
+                <p>
+                  Monto Real:{' '}
+                  <strong>
+                    {selectedExpense.real_amount === null || selectedExpense.real_amount === undefined
+                      ? '⏳ Pendiente de ejecutar'
+                      : formatCurrency(selectedExpense.real_amount)}
+                  </strong>
+                </p>
               </div>
               <div className="modal-footer">
-                <button onClick={() => deleteBudgetExpense(selectedExpense)} className="btn-pastel btn-delete-sm">
-                  Eliminar
-                </button>
-                <button onClick={() => openEditExpenseModal(selectedExpense)} className="btn-pastel btn-secondary-pastel">
-                  <i className="fa-solid fa-pen"></i> Editar
-                </button>
+                {canEdit && (
+                  <>
+                    <button onClick={() => deleteBudgetExpense(selectedExpense)} className="btn-pastel btn-delete-sm">
+                      Eliminar
+                    </button>
+                    <button onClick={() => openEditExpenseModal(selectedExpense)} className="btn-pastel btn-secondary-pastel">
+                      <i className="fa-solid fa-pen"></i> Editar
+                    </button>
+                  </>
+                )}
                 <button onClick={() => setSelectedExpense(null)} className="btn-pastel btn-primary-pastel">
                   Cerrar
                 </button>
@@ -1239,52 +1422,68 @@ export const MonthLayoutPage: React.FC = () => {
       )}
 
       {/* MODAL CREAR / EDITAR INGRESO */}
-      {showIncomeModal && (
-        <ModalPortal isOpen={showIncomeModal}>
+      {canEdit && showIncomeModal && (
+        <ModalPortal isOpen={showIncomeModal} onClose={() => setShowIncomeModal(false)}>
           <div className="modal-overlay" onClick={() => setShowIncomeModal(false)}>
-            <div className="modal-card card-pastel" onClick={(e) => e.stopPropagation()}>
-              <div className="modal-header">
-                <h3>💰 {editingIncomeId ? 'Editar Ingreso' : 'Agregar Nuevo Ingreso'}</h3>
+            <form
+              className="modal-card card-pastel"
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={saveIncome}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="month-income-modal-title"
+            >
+              <div className="modal-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <h3 id="month-income-modal-title">💰 {editingIncomeId ? 'Editar Ingreso' : 'Agregar Nuevo Ingreso'}</h3>
+                <button type="button" onClick={() => setShowIncomeModal(false)} className="close-btn" aria-label="Cerrar" style={{ background: 'none', border: 'none', fontSize: '1.6rem', cursor: 'pointer', color: '#888' }}>&times;</button>
               </div>
               <div className="modal-body">
                 <div className="form-group">
-                  <label>Fecha:</label>
+                  <label htmlFor="incomeDateInput">Fecha:</label>
                   <input
+                    id="incomeDateInput"
                     type="date"
                     value={newIncome.date || ''}
                     onChange={(e) => setNewIncome({ ...newIncome, date: e.target.value })}
                     className="form-input"
+                    required
                   />
                 </div>
                 <div className="form-group">
-                  <label>Concepto:</label>
+                  <label htmlFor="incomeConceptInput">Concepto:</label>
                   <input
+                    id="incomeConceptInput"
                     type="text"
                     value={newIncome.concept || ''}
                     onChange={(e) => setNewIncome({ ...newIncome, concept: e.target.value })}
                     placeholder="Ej: Salario quincenal"
                     className="form-input"
+                    required
                   />
                 </div>
                 <div className="form-group">
-                  <label>Valor ($):</label>
+                  <label htmlFor="incomeAmountInput">Valor ($):</label>
                   <input
+                    id="incomeAmountInput"
                     type="number"
+                    min="0"
+                    step="any"
                     value={newIncome.amount || ''}
                     onChange={(e) => setNewIncome({ ...newIncome, amount: parseFloat(e.target.value) || 0 })}
                     className="form-input"
+                    required
                   />
                 </div>
               </div>
               <div className="modal-footer">
-                <button onClick={() => setShowIncomeModal(false)} className="btn-pastel btn-secondary-pastel">
+                <button type="button" onClick={() => setShowIncomeModal(false)} className="btn-pastel btn-secondary-pastel" disabled={isSavingIncome}>
                   Cancelar
                 </button>
-                <button onClick={saveIncome} className="btn-pastel btn-primary-pastel">
-                  {editingIncomeId ? 'Actualizar Ingreso' : 'Guardar Ingreso'}
+                <button type="submit" className="btn-pastel btn-primary-pastel" disabled={isSavingIncome}>
+                  {isSavingIncome ? 'Guardando...' : editingIncomeId ? 'Actualizar Ingreso' : 'Guardar Ingreso'}
                 </button>
               </div>
-            </div>
+            </form>
           </div>
         </ModalPortal>
       )}

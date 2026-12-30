@@ -1,7 +1,7 @@
 const { z, idParamSchema, viewAsQuerySchema } = require('./common.validator');
 
 const HEX_COLOR_REGEX = /^#[0-9A-Fa-f]{6}$/;
-const ICON_REGEX = /^[a-z0-9- ]+$/;
+const ICON_REGEX = /^(?:[a-z0-9- ]+|[\p{Extended_Pictographic}\p{Emoji_Presentation}\u200d\ufe0f\u2600-\u27bf\s]{1,16})$/u;
 
 const categoryNameSchema = z
   .string({ message: 'El nombre es requerido' })
@@ -20,7 +20,7 @@ const categoryIconSchema = z
   .max(30, 'El icono no puede exceder 30 caracteres')
   .refine(
     (val) => val.trim().length > 0 && ICON_REGEX.test(val),
-    'El icono no puede exceder 30 caracteres y solo permite [a-z0-9- ]'
+    'El icono debe ser un emoji válido o un identificador [a-z0-9- ] de máximo 30 caracteres'
   );
 
 const createCategorySchema = z.object({

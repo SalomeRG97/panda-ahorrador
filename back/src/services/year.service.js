@@ -1,3 +1,4 @@
+const db = require('../config/database');
 const yearRepository = require('../repositories/year.repository');
 const monthRepository = require('../repositories/month.repository');
 const weekRepository = require('../repositories/week.repository');
@@ -28,43 +29,39 @@ class YearService {
     logger.info(`[YearService] Creando nuevo año ${year} iniciando en el mes ${startMonth} para usuario ID: ${userId}`);
 
     const existingYears = await yearRepository.getAll(userId);
-    if (existingYears.some(y => y.year === parseInt(year))) {
+    if (existingYears.some(y => Number(y.year) === Number(year))) {
       throw new AppError(400, `El año ${year} ya ha sido creado previamente`);
     }
 
-    const yearId = await yearRepository.create(year, startMonth, 12, userId);
-    const createdMonths = [];
+    return await db.withTransaction(async (conn) => {
+      const yearId = await yearRepository.create(year, startMonth, 12, userId, conn);
+      const createdMonths = [];
 
-    for (let m = parseInt(startMonth); m <= 12; m++) {
-      const monthName = getMonthName(m);
-      const monthId = await monthRepository.create(yearId, m, monthName);
+      for (let m = parseInt(startMonth, 10); m <= 12; m++) {
+        const monthName = getMonthName(m);
+        const monthId = await monthRepository.create(yearId, m, monthName, conn);
 
-      // Crear semanas
-      const weeks = calculateWeeksForMonth(year, m);
-      for (const w of weeks) {
-        await weekRepository.create(monthId, w.week_number, w.start_date, w.end_date);
+        const weeks = calculateWeeksForMonth(year, m);
+        for (const w of weeks) {
+          await weekRepository.create(monthId, w.week_number, w.start_date, w.end_date, conn);
+        }
+
+        const randomChallenge = await challengeRepository.getRandomChallenge(conn);
+        if (randomChallenge) {
+          const monthChallengeId = await challengeRepository.assignChallengeToMonth(monthId, randomChallenge.id, conn);
+          const daysInMonth = getDaysInMonth(year, m);
+          await challengeRepository.initializeProgress(monthChallengeId, daysInMonth, conn);
+        }
+
+        createdMonths.push({ id: monthId, month_number: m, month_name: monthName });
       }
 
-      // Asignar reto aleatorio al mes
-      const randomChallenge = await challengeRepository.getRandomChallenge();
-      if (randomChallenge) {
-        const monthChallengeId = await challengeRepository.assignChallengeToMonth(monthId, randomChallenge.id);
-        const daysInMonth = getDaysInMonth(year, m);
-        await challengeRepository.initializeProgress(monthChallengeId, daysInMonth);
-      }
+      // Materializar gastos recurrentes existentes en la misma transacción
+      await recurrenceService.materializeForYear(userId, yearId, conn);
 
-      createdMonths.push({ id: monthId, month_number: m, month_name: monthName });
-    }
-
-    // Aplicar gastos recurrentes existentes a los meses del nuevo año
-    try {
-      await recurrenceService.materializeForYear(userId, yearId);
-    } catch (err) {
-      logger.error(`[YearService] Error generando gastos recurrentes: ${err.message}`);
-    }
-
-    logger.info(`[YearService] Año ${year} creado exitosamente con ${createdMonths.length} meses inicializados`);
-    return { id: yearId, year, start_month: startMonth, end_month: 12, months: createdMonths };
+      logger.info(`[YearService] Año ${year} creado exitosamente con ${createdMonths.length} meses inicializados`);
+      return { id: yearId, year, start_month: startMonth, end_month: 12, months: createdMonths };
+    });
   }
 
   async deleteYear(id, userId) {

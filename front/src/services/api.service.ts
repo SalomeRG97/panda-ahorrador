@@ -1,8 +1,8 @@
 import { api } from './api';
 import {
   Category,
+  PaymentMethod,
   Year,
-  Month,
   Income,
   BudgetExpense,
   ExtraExpense,
@@ -10,6 +10,8 @@ import {
   CategoryWeekTotal,
   PaymentMethodWeekTotal,
   MonthChallengeData,
+  MonthDetails,
+  MonthCategoryWeeklyItem,
   AnnualSummary,
   CategoryChartData,
   TodayShortcuts,
@@ -40,18 +42,18 @@ export const ApiService = {
   },
 
   // MEDIOS DE PAGO
-  async getPaymentMethods(): Promise<{ id: number; name: string }[]> {
-    const res = await api.get<{ success: boolean; data: { id: number; name: string }[] }>('/payment-methods');
+  async getPaymentMethods(): Promise<PaymentMethod[]> {
+    const res = await api.get<{ success: boolean; data: PaymentMethod[] }>('/payment-methods');
     return res.data.data;
   },
 
-  async createPaymentMethod(name: string): Promise<{ id: number; name: string }> {
-    const res = await api.post<{ success: boolean; data: { id: number; name: string } }>('/payment-methods', { name });
+  async createPaymentMethod(name: string): Promise<PaymentMethod> {
+    const res = await api.post<{ success: boolean; data: PaymentMethod }>('/payment-methods', { name });
     return res.data.data;
   },
 
-  async updatePaymentMethod(id: number, name: string): Promise<{ id: number; name: string }> {
-    const res = await api.put<{ success: boolean; data: { id: number; name: string } }>(`/payment-methods/${id}`, { name });
+  async updatePaymentMethod(id: number, name: string): Promise<PaymentMethod> {
+    const res = await api.put<{ success: boolean; data: PaymentMethod }>(`/payment-methods/${id}`, { name });
     return res.data.data;
   },
 
@@ -82,8 +84,8 @@ export const ApiService = {
   },
 
   // MESES
-  async getMonthDetails(monthId: number): Promise<any> {
-    const res = await api.get<{ success: boolean; data: any }>(`/months/${monthId}`);
+  async getMonthDetails(monthId: number): Promise<MonthDetails> {
+    const res = await api.get<{ success: boolean; data: MonthDetails }>(`/months/${monthId}`);
     return res.data.data;
   },
 
@@ -170,7 +172,16 @@ export const ApiService = {
     categoryTotals: CategoryWeekTotal[];
     paymentMethodTotals: PaymentMethodWeekTotal[];
   }> {
-    const res = await api.get<{ success: boolean; data: any }>(`/weeks/${weekId}`);
+    const res = await api.get<{
+      success: boolean;
+      data: {
+        week: Week;
+        budgetExpenses: BudgetExpense[];
+        extraExpenses: ExtraExpense[];
+        categoryTotals: CategoryWeekTotal[];
+        paymentMethodTotals: PaymentMethodWeekTotal[];
+      };
+    }>(`/weeks/${weekId}`);
     return res.data.data;
   },
 
@@ -196,8 +207,8 @@ export const ApiService = {
     return res.data.data;
   },
 
-  async getMonthWeeklyCategoryBreakdown(monthId: number): Promise<any[]> {
-    const res = await api.get<{ success: boolean; data: any[] }>(`/summary/month/${monthId}/categories-weekly`);
+  async getMonthWeeklyCategoryBreakdown(monthId: number): Promise<MonthCategoryWeeklyItem[]> {
+    const res = await api.get<{ success: boolean; data: MonthCategoryWeeklyItem[] }>(`/summary/month/${monthId}/categories-weekly`);
     return res.data.data;
   },
 

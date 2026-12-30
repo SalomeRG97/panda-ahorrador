@@ -39,7 +39,17 @@ app.set('trust proxy', 1);
 
 // Middlewares globales
 app.use(requestId);
-app.use(helmet());
+app.use(
+  helmet({
+    contentSecurityPolicy: {
+      directives: {
+        ...helmet.contentSecurityPolicy.getDefaultDirectives(),
+        'img-src': ["'self'", 'data:', 'blob:', 'https:'],
+        'connect-src': ["'self'", 'https://*.onrender.com'],
+      },
+    },
+  })
+);
 
 const normalizeOrigin = (url) => (url || '').trim().replace(/\/+$/, '');
 
@@ -48,55 +58,95 @@ const clientOrigins = (config.clientUrl || '')
   .map(normalizeOrigin)
   .filter(Boolean);
 
+const devOrigins =
+  config.nodeEnv !== 'production'
+    ? ['http://localhost:4200', 'http://localhost:3000']
+    : [];
+
 const allowedOrigins = Array.from(
   new Set([
-    'http://localhost:4200',
-    'http://localhost:3000',
+    ...devOrigins,
     'https://panda-ahorrador-front.onrender.com',
     normalizeOrigin(process.env.RENDER_EXTERNAL_URL),
     ...clientOrigins,
   ].filter(Boolean))
 );
 
-app.use(cors({
-  origin: (origin, callback) => {
-    if (!origin || allowedOrigins.includes(normalizeOrigin(origin))) {
-      callback(null, true);
+const isSameHostOrigin = (origin, req) => {
+  if (!origin || !req) return false;
+  const secFetchSite = String(req.headers?.['sec-fetch-site'] || '').toLowerCase();
+  if (secFetchSite !== 'same-origin') return false;
+  const host = typeof req.get === 'function' ? req.get('host') : req.headers?.host;
+  if (!host) return false;
+  const proto = req.protocol || 'https';
+  return normalizeOrigin(origin) === normalizeOrigin(`${proto}://${host}`);
+};
+
+app.locals.allowedOrigins = allowedOrigins;
+app.locals.isAllowedOrigin = (origin, req) =>
+  Boolean(
+    origin &&
+      (allowedOrigins.includes(normalizeOrigin(origin)) || isSameHostOrigin(origin, req))
+  );
+
+app.use(
+  cors((req, callback) => {
+    const origin = req.headers?.origin;
+    if (!origin || app.locals.isAllowedOrigin(origin, req)) {
+      callback(null, { origin: true, credentials: true });
     } else {
-      callback(new AppError(403, 'Origen no permitido por CORS', 'CORS_NOT_ALLOWED'), false);
+      callback(new AppError(403, 'Origen no permitido por CORS', 'CORS_NOT_ALLOWED'));
     }
-  },
-  credentials: true
-}));
+  })
+);
 app.use(express.json({ limit: '100kb' }));
 app.use(cookieParser());
 app.use(requestLogger);
 
-// Servir archivos estáticos (avatares)
-app.use('/uploads', (req, res, next) => {
-  res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
-  next();
-}, express.static(path.join(__dirname, '../uploads')));
+// Servir archivos estáticos (avatares) con cabeceras endurecidas anti-XSS/sniffing
+app.use(
+  '/uploads',
+  (req, res, next) => {
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox"
+    );
+    next();
+  },
+  express.static(path.join(__dirname, '../uploads'), {
+    dotfiles: 'deny',
+    index: false,
+    maxAge: '7d',
+  })
+);
 
 // Rate limit global para /api (300 peticiones cada 15 min)
 app.use('/api', apiLimiter);
 
-// Ruta de comprobación de estado (Health Check)
+// Ruta de comprobación de estado (Health Check) con micro-caché de 2s para proteger el pool de 4 conexiones
 const HEALTH_CHECK_TIMEOUT_MS = 3000;
+const HEALTH_CACHE_TTL_MS = 2000;
+let lastHealthyAt = 0;
 
 app.get('/api/health', async (req, res) => {
   let timeoutId;
   try {
-    const timeoutPromise = new Promise((_, reject) => {
-      timeoutId = setTimeout(() => {
-        reject(new Error('Database health check timeout'));
-      }, HEALTH_CHECK_TIMEOUT_MS);
-    });
+    const now = Date.now();
+    if (now - lastHealthyAt >= HEALTH_CACHE_TTL_MS) {
+      const timeoutPromise = new Promise((_, reject) => {
+        timeoutId = setTimeout(() => {
+          reject(new Error('Database health check timeout'));
+        }, HEALTH_CHECK_TIMEOUT_MS);
+      });
 
-    await Promise.race([
-      pool.query({ sql: 'SELECT 1', timeout: HEALTH_CHECK_TIMEOUT_MS }),
-      timeoutPromise,
-    ]);
+      await Promise.race([
+        pool.query({ sql: 'SELECT 1', timeout: HEALTH_CHECK_TIMEOUT_MS }),
+        timeoutPromise,
+      ]);
+      lastHealthyAt = Date.now();
+    }
 
     res.status(200).json({
       status: 'ok',

@@ -5,7 +5,21 @@ const authRepository = require('../repositories/auth.repository');
 const AppError = require('../utils/app-error');
 
 const USER_CACHE_TTL_MS = 60 * 1000; // 60 segundos
+const MAX_USER_CACHE_SIZE = 1000;
 const userCache = new Map();
+
+function pruneUserCache(now = Date.now()) {
+  if (userCache.size < MAX_USER_CACHE_SIZE) return;
+  for (const [key, entry] of userCache.entries()) {
+    if (now >= entry.expiresAt) {
+      userCache.delete(key);
+    }
+  }
+  if (userCache.size >= MAX_USER_CACHE_SIZE) {
+    const oldestKey = userCache.keys().next().value;
+    if (oldestKey !== undefined) userCache.delete(oldestKey);
+  }
+}
 
 function invalidateUserCache(userId) {
   if (userId !== undefined && userId !== null) {
@@ -40,6 +54,7 @@ async function getUserWithCache(userId) {
     must_change_password: Boolean(dbUser.must_change_password),
   };
 
+  pruneUserCache(now);
   userCache.set(numericId, {
     user: normalizedUser,
     expiresAt: now + USER_CACHE_TTL_MS,
@@ -130,6 +145,7 @@ const authenticate = async (req, res, next) => {
 
 module.exports = {
   authenticate,
+  getUserWithCache,
   invalidateUserCache,
   clearUserCache,
   USER_CACHE_TTL_MS,

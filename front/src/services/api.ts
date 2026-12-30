@@ -5,10 +5,14 @@ import { User } from '../types';
 export const api = axios.create({
   baseURL: API_BASE_URL,
   withCredentials: true,
+  headers: {
+    'X-Requested-With': 'XMLHttpRequest',
+  },
 });
 
-// Access token almacenado únicamente en memoria (variable de módulo)
+// Access token y contexto viewAs almacenados únicamente en memoria
 let accessToken: string | null = null;
+let viewAsUserId: number | null = null;
 
 export const setAccessToken = (token: string | null): void => {
   accessToken = token;
@@ -16,6 +20,14 @@ export const setAccessToken = (token: string | null): void => {
 
 export const getAccessToken = (): string | null => {
   return accessToken;
+};
+
+export const setViewAsUserId = (ownerId: number | null): void => {
+  viewAsUserId = ownerId && ownerId > 0 ? ownerId : null;
+};
+
+export const getViewAsUserId = (): number | null => {
+  return viewAsUserId;
 };
 
 type AuthRefreshCallback = (data: { accessToken: string; user: User }) => void;
@@ -61,7 +73,10 @@ export const refreshAccessToken = (): Promise<{ accessToken: string; user: User 
     .post<{ success: boolean; data: { accessToken: string; user: User } }>(
       `${API_BASE_URL}/auth/refresh`,
       {},
-      { withCredentials: true }
+      {
+        withCredentials: true,
+        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+      }
     )
     .then((res) => {
       if (!res.data?.success || !res.data?.data?.accessToken) {
@@ -69,7 +84,6 @@ export const refreshAccessToken = (): Promise<{ accessToken: string; user: User 
       }
       const { accessToken: newAccessToken, user } = res.data.data;
       setAccessToken(newAccessToken);
-      localStorage.setItem('panda_user', JSON.stringify(user));
       if (onAuthRefresh) {
         onAuthRefresh({ accessToken: newAccessToken, user });
       }
@@ -78,7 +92,6 @@ export const refreshAccessToken = (): Promise<{ accessToken: string; user: User 
     })
     .catch((err) => {
       setAccessToken(null);
-      localStorage.removeItem('panda_user');
       processQueue(err, null);
       throw err;
     })
@@ -90,11 +103,21 @@ export const refreshAccessToken = (): Promise<{ accessToken: string; user: User 
   return refreshPromise;
 };
 
-// Interceptor para agregar el access token desde memoria en las peticiones
+const VIEW_AS_EXCLUDED_PREFIXES = ['/auth', '/profile', '/share', '/admin', '/health'];
+
+// Interceptor para agregar el access token desde memoria y el parámetro ?viewAs= si aplica
 api.interceptors.request.use(
   (config) => {
     if (accessToken && config.headers) {
       config.headers.Authorization = `Bearer ${accessToken}`;
+    }
+    const reqUrl = config.url || '';
+    const isExcluded = VIEW_AS_EXCLUDED_PREFIXES.some((prefix) => reqUrl.startsWith(prefix));
+    if (viewAsUserId && !isExcluded) {
+      config.params = {
+        ...(config.params || {}),
+        viewAs: config.params?.viewAs ?? viewAsUserId,
+      };
     }
     return config;
   },

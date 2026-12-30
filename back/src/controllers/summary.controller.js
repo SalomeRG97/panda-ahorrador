@@ -5,8 +5,9 @@ class SummaryController {
   async getAnnualSummary(req, res, next) {
     try {
       const { yearId } = req.params;
-      logger.info(`[SummaryController] GET /api/summary/year/${yearId}`);
-      const summary = await summaryService.getAnnualDashboardSummary(yearId);
+      const userId = req.resourceOwnerId || req.effectiveUserId || req.user.id;
+      logger.info(`[SummaryController] GET /api/summary/year/${yearId} (userId: ${userId})`);
+      const summary = await summaryService.getAnnualDashboardSummary(yearId, userId);
       res.json({ success: true, data: summary });
     } catch (error) {
       next(error);
@@ -16,8 +17,9 @@ class SummaryController {
   async getCategoryCharts(req, res, next) {
     try {
       const { yearId } = req.params;
-      logger.info(`[SummaryController] GET /api/summary/year/${yearId}/categories`);
-      const chartData = await summaryService.getAnnualCategoryChartData(yearId);
+      const userId = req.resourceOwnerId || req.effectiveUserId || req.user.id;
+      logger.info(`[SummaryController] GET /api/summary/year/${yearId}/categories (userId: ${userId})`);
+      const chartData = await summaryService.getAnnualCategoryChartData(yearId, userId);
       res.json({ success: true, data: chartData });
     } catch (error) {
       next(error);
@@ -27,8 +29,9 @@ class SummaryController {
   async getMonthWeeklyCategoryBreakdown(req, res, next) {
     try {
       const { monthId } = req.params;
-      logger.info(`[SummaryController] GET /api/summary/month/${monthId}/categories-weekly`);
-      const breakdown = await summaryService.getMonthCategoryWeeklyBreakdown(monthId);
+      const userId = req.resourceOwnerId || req.effectiveUserId || req.user.id;
+      logger.info(`[SummaryController] GET /api/summary/month/${monthId}/categories-weekly (userId: ${userId})`);
+      const breakdown = await summaryService.getMonthCategoryWeeklyBreakdown(monthId, userId);
       res.json({ success: true, data: breakdown });
     } catch (error) {
       next(error);

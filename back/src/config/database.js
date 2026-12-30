@@ -13,12 +13,45 @@ const pool = mysql.createPool({
   database: config.db.database,
   waitForConnections: true,
   connectionLimit,
-  maxIdle: connectionLimit,
+  maxIdle: Math.min(2, connectionLimit),
+  idleTimeout: 30000,
   enableKeepAlive: true,
   keepAliveInitialDelay: 10000,
-  queueLimit: 0,
-  dateStrings: true
+  connectTimeout: 10000,
+  queueLimit: 30,
+  dateStrings: true,
+  decimalNumbers: true,
 });
+
+const originalPoolQuery = pool.query;
+
+/**
+ * Ejecuta un bloque asíncrono dentro de una transacción SQL (BEGIN / COMMIT / ROLLBACK),
+ * garantizando liberar la conexión al pool limitado de CleverCloud.
+ * Si `pool.query` fue reemplazado por un stub en memoria durante pruebas unitarias,
+ * delega transparentemente a `pool`.
+ */
+pool.withTransaction = async (fn) => {
+  if (pool.query !== originalPoolQuery) {
+    return await fn(pool);
+  }
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const result = await fn(conn);
+    await conn.commit();
+    return result;
+  } catch (err) {
+    try {
+      await conn.rollback();
+    } catch (_) {
+      // Ignorar error secundario en rollback
+    }
+    throw err;
+  } finally {
+    conn.release();
+  }
+};
 
 logger.info('[Database] Pool de conexiones MySQL inicializado hacia CleverCloud.');
 

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { api } from '../../services/api';
+import { AuthService } from '../../services/auth.service';
 import { useToast } from '../../context/ToastContext';
 import { User } from '../../types';
 import { ModalPortal } from '../../components/common/ModalPortal';
@@ -10,6 +10,7 @@ export const UserManagementPage: React.FC = () => {
   const [users, setUsers] = useState<User[]>([]);
   const [showModal, setShowModal] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
   const [editingUserId, setEditingUserId] = useState<number | null>(null);
   const [generatedPasswordModal, setGeneratedPasswordModal] = useState<{
     email: string;
@@ -28,8 +29,8 @@ export const UserManagementPage: React.FC = () => {
   const { success, error, confirm } = useToast();
 
   const loadUsers = () => {
-    api.get<{ success: boolean; data: User[] }>('/admin/users')
-      .then((res) => setUsers(res.data.data))
+    AuthService.getAdminUsers()
+      .then((list) => setUsers(list))
       .catch((err) => error(err.response?.data?.message || 'Error al cargar usuarios'));
   };
 
@@ -60,14 +61,15 @@ export const UserManagementPage: React.FC = () => {
 
   const handleSaveUser = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSaving) return;
+    setIsSaving(true);
     try {
       if (isEditing && editingUserId) {
         const { name, username, email, role, isActive } = formData;
-        await api.put(`/admin/users/${editingUserId}`, { name, username, email, role, isActive });
+        await AuthService.updateAdminUser(editingUserId, { name, username, email, role, isActive });
         success('Usuario actualizado correctamente ✨');
       } else {
-        const res = await api.post<{ success: boolean; data: User }>('/admin/users', formData);
-        const createdUser = res.data?.data;
+        const createdUser = await AuthService.createAdminUser(formData);
         if (createdUser?.temporaryPassword) {
           setGeneratedPasswordModal({
             email: createdUser.email,
@@ -80,6 +82,8 @@ export const UserManagementPage: React.FC = () => {
       loadUsers();
     } catch (err: any) {
       error(err.response?.data?.message || 'Error al guardar usuario');
+    } finally {
+      setIsSaving(false);
     }
   };
 
@@ -89,7 +93,7 @@ export const UserManagementPage: React.FC = () => {
     if (!confirmed) return;
 
     try {
-      await api.put(`/admin/users/${id}/status`, { isActive: targetStatus });
+      await AuthService.toggleAdminUserStatus(id, targetStatus);
       success(`Usuario ${targetStatus ? 'activado' : 'desactivado'}`);
       loadUsers();
     } catch (err: any) {
@@ -170,15 +174,21 @@ export const UserManagementPage: React.FC = () => {
 
       {/* MODAL DE CREAR / EDITAR USUARIO */}
       {showModal && (
-        <ModalPortal isOpen={showModal}>
+        <ModalPortal isOpen={showModal} onClose={() => setShowModal(false)}>
           <div className="modal-overlay" onClick={() => setShowModal(false)}>
-            <div className="modal-card card-pastel" onClick={(e) => e.stopPropagation()}>
+            <div
+              className="modal-card card-pastel"
+              onClick={(e) => e.stopPropagation()}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="admin-user-modal-title"
+            >
               <div className="modal-header">
-                <h3>
+                <h3 id="admin-user-modal-title">
                   <i className={`fa-solid ${isEditing ? 'fa-user-pen' : 'fa-user-plus'}`}></i>{' '}
                   {isEditing ? 'Editar Usuario' : 'Crear Usuario'}
                 </h3>
-                <button onClick={() => setShowModal(false)} className="close-btn">&times;</button>
+                <button type="button" onClick={() => setShowModal(false)} className="close-btn" aria-label="Cerrar">&times;</button>
               </div>
 
               <form onSubmit={handleSaveUser}>
@@ -264,11 +274,11 @@ export const UserManagementPage: React.FC = () => {
                 </div>
 
                 <div className="modal-footer">
-                  <button type="button" onClick={() => setShowModal(false)} className="btn-pastel btn-secondary-pastel">
+                  <button type="button" onClick={() => setShowModal(false)} className="btn-pastel btn-secondary-pastel" disabled={isSaving}>
                     Cancelar
                   </button>
-                  <button type="submit" className="btn-pastel btn-primary-pastel">
-                    Guardar
+                  <button type="submit" className="btn-pastel btn-primary-pastel" disabled={isSaving}>
+                    {isSaving ? 'Guardando...' : 'Guardar'}
                   </button>
                 </div>
               </form>
@@ -326,7 +336,7 @@ export const UserManagementPage: React.FC = () => {
         .admin-container { max-width: 1100px; margin: 0 auto; padding: 24px 16px; }
         .header-section { text-align: center; margin-bottom: 24px; }
         .chinese-title { font-size: 2rem; color: var(--accent-red); margin: 0; }
-        h2 { font-size: 1.5rem; color: var(--text-dark); }
+        .admin-container h2 { font-size: 1.5rem; color: var(--text-dark); }
         .subtitle { font-size: 0.9rem; color: var(--text-muted); }
         .actions-bar { display: flex; justify-content: flex-end; margin-bottom: 16px; }
         .table-card { padding: 16px; }

@@ -20,6 +20,7 @@ router.get(
   authenticate,
   validate({ params: monthIdParamSchema, query: viewAsQuerySchema }),
   resolveOwnership,
+  assertOwnership('month', (req) => req.params.monthId),
   (req, res, next) => incomeController.getByMonth(req, res, next)
 );
 router.post(

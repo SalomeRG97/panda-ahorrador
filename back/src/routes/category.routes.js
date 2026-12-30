@@ -12,7 +12,7 @@ const {
   viewAsQuerySchema,
 } = require('../validators/category.validator');
 
-router.get('/', authenticate, validate({ query: viewAsQuerySchema }), (req, res, next) => categoryController.getAll(req, res, next));
+router.get('/', authenticate, validate({ query: viewAsQuerySchema }), resolveOwnership, (req, res, next) => categoryController.getAll(req, res, next));
 router.post('/', authenticate, resolveOwnership, authorize('admin', 'regular'), validate({ query: viewAsQuerySchema, body: createCategorySchema }), (req, res, next) => categoryController.create(req, res, next));
 router.put('/:id', authenticate, resolveOwnership, authorize('admin', 'regular'), validate({ params: idParamSchema, query: viewAsQuerySchema, body: updateCategorySchema }), (req, res, next) => categoryController.update(req, res, next));
 router.delete('/:id', authenticate, resolveOwnership, authorize('admin', 'regular'), validate({ params: idParamSchema, query: viewAsQuerySchema }), (req, res, next) => categoryController.delete(req, res, next));

@@ -8,13 +8,34 @@ description: >-
 
 # 📊 Seguimiento de Progreso del Proyecto (Progress Tracker)
 
-**Última actualización:** 2026-10-28
+**Última actualización:** 2026-12-16
 
 > **Instrucción para el agente:** Al finalizar cualquier tarea, mueve los ítems correspondientes entre secciones (`🟢 Completado`, `🔴 En Progreso / Próximo Paso`, `🟡 Backlog`) y registra la fecha.
 
 ---
 
 ## 🟢 Completado
+
+### Auditoría General Integral y Plan de Remediación en 6 Bloques (Completada el 2026-12-16)
+- [x] **Bloque 1 — Seguridad Crítica, Anti-IDOR en Lecturas y Avatares:**
+  - Cerrada regresión IDOR agregando `resolveOwnership` + `assertOwnership` en las 10 rutas `GET` por ID (`years`, `months`, `weeks`, `incomes`, `challenges`, `summary`) y `resolveOwnership` en `GET /api/categories` y `GET /api/payment-methods`.
+  - Corregida fuga multi-tenant de categorías personalizadas en `summary.repository` y `week.service` (`WHERE user_id IS NULL OR user_id = ?`).
+  - Blindada subida de avatares (`/api/profile/avatar`) con `multer.memoryStorage()` (2 MB), verificación de *magic bytes* binarios (JPEG/PNG/GIF/WEBP), extensión cerrada ignorando `originalname`, creación recursiva de `uploads/avatars`, limpieza del archivo previo, cabeceras `nosniff` + `CSP sandbox` en `/uploads` y `uploadLimiter`.
+  - Protección anti-CSRF en `/api/auth/refresh` y `/api/auth/logout`, exclusión de `localhost` en CORS de producción, sanitización de `X-Request-Id`, `loginIpLimiter` anti-spraying y renovación limpia de tokens en `PUT /api/profile/password` (eliminando sesión zombie).
+- [x] **Bloque 2 — Precisión Contable, `PUT` Parciales de Gastos, `real_amount` (`NULL` vs `0`) e Iconos:**
+  - Corregido `budgetBreakdown` en `MonthLayoutPage.tsx` para no sumar gastos extra dentro de *"Total General Presupuestado"*, separado `savingInput` de `savedMonthSaving`, añadida alerta visual cuando `"Retiro de ahorros"` supera la alcancía acumulada, y filtradas categorías en `$ 0` en el Doughnut anual (`YearDashboardPage.tsx` con `savingsBalanceBeforeYear` y etiqueta `"Presupuestado"`).
+  - Reparadas actualizaciones parciales en `ExpenseService` (sin sobrescribir `category_id` ni `real_amount`), resolución de `payment_method_id` a nombre, `decimalNumbers: true` en MySQL y `real_amount` nullable (`⏳ Pendiente` cuando es `null` vs `$ 0` ejecutado), eliminando `PUT` espurios en `AmountInputCell`.
+  - Unificado sistema de iconos con `<CategoryIcon />` (compatible con emojis y clases `fa-*` heredadas) y selector de emojis en `SettingsPage.tsx`.
+- [x] **Bloque 3 — Reparación E2E de Compartición (`/share/*`) y Experiencia `viewer` (`?viewAs=`):**
+  - Alineados los contratos de `AuthService` con `/api/share/*` y `/api/admin/users/*`.
+  - Habilitado `/share` y selector de propietario activo en `Navbar` para usuarios `viewer`, inyección automática de `?viewAs=` en Axios y modo solo lectura (`canEdit` / `isReadOnly`) en todas las pantallas.
+- [x] **Bloque 4 — Migraciones Versionadas (`schema_migrations`), Auto-Deploy Render, Transacciones SQL y Optimización CleverCloud:**
+  - Creada migración `003-integrity-and-nullable-real-amount.sql` y runner automático e idempotente de arranque `startup-migrations.js` (ejecutado en `server.js` antes de abrir puerto, con reintentos ante `ER_TOO_MANY_USER_CONNECTIONS` y `maxIdle: 2`), eliminando `CREATE TABLE` en runtime de `payment-method` y `recurrence`.
+  - Implementado `db.withTransaction` en `createYear`, series recurrentes, rotación atómica de `refreshToken`, eliminación de categorías y renombrado de medios de pago (incluyendo `expense_recurrences`), más purga automática de `refresh_tokens` expirados.
+  - Reducido `getAnnualSummary` de 61 queries a 1 query `GROUP BY` y `getMonthCategoryWeeklyBreakdown` de ~200+ queries a 3 queries agregadas.
+- [x] **Bloques 5 y 6 — Zona Horaria `America/Bogota`, UX/Accesibilidad, Code Splitting, Limpieza Angular, Docker y CI:**
+  - Unificada fecha actual en `America/Bogota` en backend (`getTodayInBogota`) y frontend (`getBogotaTodayISO`), cierre con `Escape` y ARIA en modales, bloqueo contra doble clic (`isSubmitting`), refresco inmediato de la campana del `Navbar`, `React.lazy` + `manualChunks` (bundle inicial reducido de `606 kB` a `68.6 kB`).
+  - Eliminados todos los archivos residuales de Angular 19 (`front/.angular/`, `src/index.html`, `src/styles.scss`, `src/environments/`, `src/assets/`) y `email.service.ts`; activado `noUnusedLocals: true`; endurecidos los 3 `Dockerfile` (sin `root` + `HEALTHCHECK`) y `front/nginx.conf`; creada suite `test:audit` (`npm test` unificado) y workflow `.github/workflows/ci.yml`.
 
 ### Corrección de Ahorros Acumulados y Retiros Multimes (Completada el 2026-11-02)
 - [x] **Cálculo de Saldo Acumulado de Ahorros Histórico:**
@@ -80,30 +101,27 @@ description: >-
 
 ---
 
-## 🔴 En Progreso / Próximo Paso: Fase 2 — Estabilidad y Calidad
+## 🔴 En Progreso / Próximo Paso: Evolución Opcional (Fase 3 Extendida)
 
-- [ ] **Prompt 9:** Migraciones versionadas (Knex/Umzug), eliminación de `CREATE TABLE` en runtime (`payment-method` y `recurrence`), índices faltantes, FK `years.user_id` y transacciones SQL (`withTransaction`) en `createYear` y `recurrence.service`.
+- [ ] Almacenamiento externo persistente para avatares (Cloudinary / S3 / Render Persistent Disk) con conversión a WebP (`sharp`).
+- [ ] Subdivisión adicional de páginas extensas (`MonthLayoutPage.tsx`, `WeekDetailPage.tsx`) en subcomponentes con CSS Modules y tests de componentes con Vitest + Testing Library.
+- [ ] Observabilidad externa (Sentry) y backups cifrados automatizados de MySQL.
 
 ---
 
 ## 🟡 Backlog
 
-### Fase 2 — Estabilidad y Calidad
-- [ ] **Prompt 9:** Migraciones versionadas (Knex/Umzug), eliminación de `CREATE TABLE` en runtime (`payment-method` y `recurrence`), índices faltantes, FK `years.user_id` y transacciones SQL (`withTransaction`) en `createYear` y `recurrence.service`.
-- [ ] **Prompt 10:** Unificación de zona horaria (`America/Bogota`) en back y front (`todayISO`, `parseISODate`), y normalización numérica de montos `DECIMAL` (eliminar `parseFloat(... as any)`).
-- [ ] **Prompt 11:** Almacenamiento externo de avatares (Cloudinary), validación de *magic bytes* y optimización a WebP 256×256 sin EXIF con `sharp`.
-- [ ] **Prompt 12:** Alinear endpoints de `ShareManagementPage` y `auth.service.ts` con `/api/share/*` y `/api/admin/*`, selector de propietario activo (`?viewAs=`) para usuarios `viewer` en el Navbar y modo solo lectura en la UI (`useCanEdit`).
-- [ ] **Prompt 13:** Suite de tests automatizados (Jest + Supertest en back; Vitest + Testing Library en front), ESLint/Prettier y pipeline CI en GitHub Actions + Dependabot.
-- [ ] **Prompt 14:** Integración con Sentry, logs JSON en producción, workflow diario de backups cifrados de MySQL, cabeceras de seguridad en Nginx y endurecimiento de Dockerfiles.
+### Nuevo módulo "Mi Negocio & Renta" (diseño aprobado el 2026-12-16; ver decision-log)
+- [ ] **Fase A:** CRUD de `clients`, `billing_documents` y `document_payments`, más un script para importar el Excel "Gestión de Servicios Freelance" (2025–2026).
+- [ ] **Fase B:** `incomes.income_type`, pago → ingreso automático, gastos reembolsables, `payment_methods.kind` y módulo oculto para `viewer`.
+- [ ] **Fase C:** Informe de renta (certificado 220, PILA, bienes y deudas al 31-dic, semáforo de topes en UVT, asistente de 5 pasos, exportación PDF/Excel y checklist). Meta: año gravable 2026, antes de marzo de 2027.
+- [ ] **Fase D:** PDF de la cuenta de cobro, recordatorio de PILA y adjuntos de soportes.
 
-### Fase 3 — Refactor y Limpieza
-- [ ] **Prompt 15:** Migrar fetching a TanStack Query, dividir componentes monolíticos (`MonthLayoutPage.tsx`, `WeekDetailPage.tsx`, `NotificationsModal.tsx`), formularios con `react-hook-form` + `zod`, `React.lazy` por ruta y modales accesibles.
-- [ ] **Prompt 16:** Eliminar archivos residuales de la etapa Angular (`front/.angular/`, `src/environments/`, `src/styles.scss`, `src/index.html`), deduplicar `logo.png` y favicons, y activar `noUnusedLocals`/`noUnusedParameters`.
+- [ ] Integración opcional con Cloudinary / S3 + `sharp` para avatares persistentes entre redeploys en Render Free.
+- [ ] Suite de pruebas de componentes en Frontend (Vitest + React Testing Library).
+- [ ] Integración con Sentry y workflow programado de backups cifrados de MySQL.
 
 ---
 
-## 🐛 Deuda Técnica y Bugs Conocidos Pendientes de Fase 1–3
-1. **Pantalla "Compartir" en Frontend (`front/src/services/auth.service.ts`):** Apunta a rutas antiguas (`/share/viewers`, `/share/owners`, `/users`) en vez de `/share/my-viewers`, `/share/shared-with-me` y `/admin/users` (se corrige en Prompt 12).
-2. **Desfase horario después de las 19:00 en Colombia:** `shortcuts.service.js` y `toISOString().split('T')[0]` en el front usan UTC en lugar de `America/Bogota` (se corrige en Prompt 10).
-3. **Avatares en almacenamiento efímero:** `uploads/avatars` vive en el disco del contenedor (se corrige en Prompt 11).
-4. **Restos de Angular en `front/`:** Existen archivos sin usar de cuando el proyecto era Angular 19 (se limpian en Prompt 16).
+## 🐛 Deuda Técnica Pendiente
+1. **Avatares en almacenamiento local del contenedor:** La subida ya está blindada por *magic bytes*, límite de 2 MB y cabeceras `CSP sandbox` + `nosniff`, pero en Render Free (sin Persistent Disk) la carpeta `uploads/avatars` se reinicia en cada redeploy hasta conectar un bucket externo o disco persistente.

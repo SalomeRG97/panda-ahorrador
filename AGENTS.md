@@ -79,6 +79,7 @@ Permite a los usuarios:
 
 | Tabla | Clave / FK | Descripción |
 |---|---|---|
+| `schema_migrations`| `filename` PK | Registro de migraciones SQL versionadas ya aplicadas. |
 | `roles` | `id` PK | Catálogo de roles: `1=admin`, `2=regular`, `3=viewer`. |
 | `users` | `id` PK, `role_id` FK | Usuarios registrados (`email`, `username`, `password_hash`, `is_active`, `must_change_password`, `avatar_url`). |
 | `refresh_tokens` | `id` PK, `user_id` FK | Sesiones de refresco (`token_hash` SHA-256 UNIQUE, `family_id` UUID, `expires_at`, `revoked_at`, `user_agent`, `ip`). |
@@ -134,6 +135,7 @@ Permite a los usuarios:
 | `JWT_REFRESH_SECRET` | **Sí (Fatal si falta)** | Secreto para firmar tokens de refresco. |
 | `JWT_ACCESS_EXPIRES_IN` | No (default `15m`) | Tiempo de vida del access token. |
 | `JWT_REFRESH_EXPIRES_IN`| No (default `7d`) | Tiempo de vida del refresh token. |
+| `COOKIE_SAME_SITE` | No (`none` en prod, `lax` en dev) | Política `SameSite` de la cookie `refreshToken` (`lax`, `strict` o `none`). |
 | `CLIENT_URL` | Sí en prod | Orígenes permitidos por CORS (puede ser lista separada por comas). |
 
 ### Frontend (`front/.env`)

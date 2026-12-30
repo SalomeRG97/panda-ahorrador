@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
+const db = require('../config/database');
 const authRepository = require('../repositories/auth.repository');
 const config = require('../config/environment');
 const logger = require('../config/logger');
@@ -105,16 +106,21 @@ class AuthService {
 
     const user = await authRepository.findUserByEmail(cleanEmail);
     if (!user) {
+      // Mitigación de timing oracle: ejecutar comparación dummy para igualar latencia
+      await bcrypt.compare(
+        password || '',
+        '$2b$12$CwTycUXWue0Thq9StjUM0uJ8M1b4gG4y2K8p6u9G3kL0wF5rR6a9e'
+      );
       throw new AppError(401, 'Credenciales inválidas');
-    }
-
-    if (!user.is_active) {
-      throw new AppError(403, 'La cuenta está desactivada. Contacta al administrador.');
     }
 
     const isMatch = await bcrypt.compare(password, user.password_hash);
     if (!isMatch) {
       throw new AppError(401, 'Credenciales inválidas');
+    }
+
+    if (!user.is_active) {
+      throw new AppError(403, 'La cuenta está desactivada. Contacta al administrador.');
     }
 
     const accessToken = this._generateAccessToken(user);
@@ -123,6 +129,13 @@ class AuthService {
     logger.info(
       `[AuthService] Login exitoso: usuario ID ${user.id} (${logger.maskEmail(cleanEmail)}, rol: ${user.role_name})`
     );
+
+    // Purga probabilística (1 de cada 20 logins) para evitar crecimiento infinito de refresh_tokens en CleverCloud
+    if (crypto.randomInt(20) === 0) {
+      authRepository.purgeExpiredRefreshTokens().catch((err) => {
+        logger.debug(`[AuthService] Purga de refresh_tokens omitida: ${err.message}`);
+      });
+    }
 
     return {
       user: sanitizedUser,
@@ -170,13 +183,16 @@ class AuthService {
       throw new AppError(401, 'Usuario inactivo o no autorizado');
     }
 
-    // Rotación: revocar el actual y emitir uno nuevo de la misma familia
-    await authRepository.revokeRefreshTokenById(storedToken.id);
-    const newRefreshToken = await this._issueRefreshToken(
-      user.id,
-      storedToken.family_id,
-      meta
-    );
+    // Rotación atómica: revocar el actual verificando affectedRows y emitir uno nuevo de la misma familia
+    const newRefreshToken = await db.withTransaction(async (conn) => {
+      const revoked = await authRepository.revokeRefreshTokenById(storedToken.id, conn);
+      if (!revoked) {
+        await authRepository.revokeRefreshTokenFamily(storedToken.family_id, conn);
+        invalidateUserCache(storedToken.user_id);
+        throw new AppError(401, 'Sesión invalidada por reutilización concurrente de token');
+      }
+      return await this._issueRefreshToken(user.id, storedToken.family_id, meta, conn);
+    });
     const accessToken = this._generateAccessToken(user);
     const sanitizedUser = this._sanitizeUser(user);
 
@@ -206,7 +222,7 @@ class AuthService {
   }
 
   // --- CAMBIAR CONTRASEÑA ---
-  async changePassword(userId, oldPassword, newPassword) {
+  async changePassword(userId, oldPassword, newPassword, meta = {}) {
     logger.info(`[AuthService] Cambio de contraseña para usuario ID: ${userId}`);
 
     const currentHash = await authRepository.getPasswordHash(userId);
@@ -218,11 +234,23 @@ class AuthService {
     const newHash = await bcrypt.hash(newPassword, SALT_ROUNDS);
     await authRepository.updatePassword(userId, newHash);
 
-    // Revocar todos los refresh tokens del usuario al cambiar contraseña
+    // Revocar todos los refresh tokens previos del usuario y emitir sesión fresca para este dispositivo
     await authRepository.revokeAllUserRefreshTokens(userId);
     invalidateUserCache(userId);
 
-    return true;
+    const updatedUser = await authRepository.findUserById(userId);
+    if (!updatedUser) {
+      return { user: null, accessToken: null, refreshToken: null };
+    }
+
+    const accessToken = this._generateAccessToken(updatedUser);
+    const refreshToken = await this._issueRefreshToken(userId, null, meta);
+
+    return {
+      user: this._sanitizeUser(updatedUser),
+      accessToken,
+      refreshToken,
+    };
   }
 
   // --- PERFIL ---
@@ -268,12 +296,15 @@ class AuthService {
 
   async updateAvatar(userId, avatarUrl) {
     logger.info(`[AuthService] Actualizando avatar del usuario ID: ${userId}`);
+    const current = await authRepository.findUserById(userId);
+    const previousAvatarUrl = current?.avatar_url || null;
     await authRepository.updateUser(userId, { avatar_url: avatarUrl });
-    return await this.getProfile(userId);
+    const user = await this.getProfile(userId);
+    return { user, previousAvatarUrl };
   }
 
   // --- ADMIN: Gestión de usuarios ---
-  async adminCreateUser(email, username, name, roleName, password) {
+  async adminCreateUser(email, username, name, roleName, password, isActive = true) {
     const cleanEmail = email.trim().toLowerCase();
     const cleanUsername = username.trim();
     const cleanName = name.trim();
@@ -315,6 +346,10 @@ class AuthService {
       roleId: role.id,
       mustChangePassword: true,
     });
+
+    if (isActive === false) {
+      await authRepository.updateUser(userId, { is_active: false });
+    }
 
     const user = await authRepository.findUserById(userId);
     const sanitized = this._sanitizeUser(
@@ -499,8 +534,8 @@ class AuthService {
     logger.info(`[AuthService] Usuario ${ownerId} compartiendo con ${logger.maskEmail(cleanEmail)}`);
 
     const viewer = await authRepository.findUserByEmail(cleanEmail);
-    if (!viewer) {
-      throw new AppError(404, 'No se encontró un usuario con ese email');
+    if (!viewer || !viewer.is_active) {
+      throw new AppError(404, 'No se encontró un usuario activo con ese email');
     }
 
     if (viewer.role_name !== 'viewer') {
@@ -550,20 +585,23 @@ class AuthService {
     return crypto.createHash('sha256').update(rawToken).digest('hex');
   }
 
-  async _issueRefreshToken(userId, existingFamilyId = null, meta = {}) {
+  async _issueRefreshToken(userId, existingFamilyId = null, meta = {}, conn = db) {
     const rawToken = crypto.randomBytes(REFRESH_TOKEN_BYTES).toString('hex');
     const tokenHash = this._hashToken(rawToken);
     const familyId = existingFamilyId || crypto.randomUUID();
     const expiresAt = toMySqlUtcDatetime(new Date(Date.now() + REFRESH_TOKEN_TTL_MS));
 
-    await authRepository.createRefreshToken({
-      userId,
-      tokenHash,
-      familyId,
-      expiresAt,
-      userAgent: meta.userAgent || null,
-      ip: meta.ip || null,
-    });
+    await authRepository.createRefreshToken(
+      {
+        userId,
+        tokenHash,
+        familyId,
+        expiresAt,
+        userAgent: meta.userAgent || null,
+        ip: meta.ip || null,
+      },
+      conn
+    );
 
     return rawToken;
   }

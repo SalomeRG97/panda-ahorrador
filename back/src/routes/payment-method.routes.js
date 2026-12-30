@@ -12,7 +12,7 @@ const {
   viewAsQuerySchema,
 } = require('../validators/payment-method.validator');
 
-router.get('/', authenticate, validate({ query: viewAsQuerySchema }), (req, res, next) => controller.getAll(req, res, next));
+router.get('/', authenticate, validate({ query: viewAsQuerySchema }), resolveOwnership, (req, res, next) => controller.getAll(req, res, next));
 router.post('/', authenticate, resolveOwnership, authorize('admin', 'regular'), validate({ query: viewAsQuerySchema, body: createPaymentMethodSchema }), (req, res, next) => controller.create(req, res, next));
 router.put('/:id', authenticate, resolveOwnership, authorize('admin', 'regular'), validate({ params: idParamSchema, query: viewAsQuerySchema, body: updatePaymentMethodSchema }), (req, res, next) => controller.update(req, res, next));
 router.delete('/:id', authenticate, resolveOwnership, authorize('admin', 'regular'), validate({ params: idParamSchema, query: viewAsQuerySchema }), (req, res, next) => controller.delete(req, res, next));

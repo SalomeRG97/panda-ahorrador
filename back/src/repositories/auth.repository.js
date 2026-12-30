@@ -213,8 +213,8 @@ class AuthRepository {
   }
 
   // --- REFRESH TOKENS ---
-  async createRefreshToken({ userId, tokenHash, familyId, expiresAt, userAgent = null, ip = null }) {
-    const [result] = await db.query(
+  async createRefreshToken({ userId, tokenHash, familyId, expiresAt, userAgent = null, ip = null }, conn = db) {
+    const [result] = await conn.query(
       `INSERT INTO refresh_tokens (user_id, token_hash, family_id, expires_at, user_agent, ip)
        VALUES (?, ?, ?, ?, ?, ?)`,
       [
@@ -229,46 +229,55 @@ class AuthRepository {
     return result.insertId;
   }
 
-  async findRefreshTokenByHash(tokenHash) {
-    const [rows] = await db.query(
+  async findRefreshTokenByHash(tokenHash, conn = db) {
+    const [rows] = await conn.query(
       'SELECT * FROM refresh_tokens WHERE token_hash = ? LIMIT 1',
       [tokenHash]
     );
     return rows[0] || null;
   }
 
-  async revokeRefreshTokenById(id) {
-    const [result] = await db.query(
+  async revokeRefreshTokenById(id, conn = db) {
+    const [result] = await conn.query(
       'UPDATE refresh_tokens SET revoked_at = NOW() WHERE id = ? AND revoked_at IS NULL',
       [id]
     );
     return result.affectedRows > 0;
   }
 
-  async revokeRefreshTokenByHash(tokenHash) {
-    const [result] = await db.query(
+  async revokeRefreshTokenByHash(tokenHash, conn = db) {
+    const [result] = await conn.query(
       'UPDATE refresh_tokens SET revoked_at = NOW() WHERE token_hash = ? AND revoked_at IS NULL',
       [tokenHash]
     );
     return result.affectedRows > 0;
   }
 
-  async revokeRefreshTokenFamily(familyId) {
+  async revokeRefreshTokenFamily(familyId, conn = db) {
     logger.warn(`[AuthRepository] Revocando familia completa de refresh tokens: ${familyId}`);
-    const [result] = await db.query(
+    const [result] = await conn.query(
       'UPDATE refresh_tokens SET revoked_at = NOW() WHERE family_id = ? AND revoked_at IS NULL',
       [familyId]
     );
     return result.affectedRows;
   }
 
-  async revokeAllUserRefreshTokens(userId) {
+  async revokeAllUserRefreshTokens(userId, conn = db) {
     logger.info(`[AuthRepository] Revocando todos los refresh tokens del usuario ID: ${userId}`);
-    const [result] = await db.query(
+    const [result] = await conn.query(
       'UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = ? AND revoked_at IS NULL',
       [userId]
     );
     return result.affectedRows;
+  }
+
+  async purgeExpiredRefreshTokens() {
+    const [result] = await db.query(
+      `DELETE FROM refresh_tokens
+       WHERE expires_at < NOW()
+          OR (revoked_at IS NOT NULL AND revoked_at < DATE_SUB(NOW(), INTERVAL 7 DAY))`
+    );
+    return result?.affectedRows || 0;
   }
 }
 

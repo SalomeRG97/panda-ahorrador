@@ -45,10 +45,14 @@ const logger = createLogger({
     }),
     new transports.File({
       filename: path.join(logDir, 'error.log'),
-      level: 'error'
+      level: 'error',
+      maxsize: 5 * 1024 * 1024, // 5MB
+      maxFiles: 3,
     }),
     new transports.File({
-      filename: path.join(logDir, 'combined.log')
+      filename: path.join(logDir, 'combined.log'),
+      maxsize: 5 * 1024 * 1024, // 5MB
+      maxFiles: 3,
     })
   ]
 });

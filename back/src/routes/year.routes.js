@@ -9,7 +9,14 @@ const { validate } = require('../middlewares/validate.middleware');
 const { createYearSchema, idParamSchema, viewAsQuerySchema } = require('../validators/year.validator');
 
 router.get('/', authenticate, validate({ query: viewAsQuerySchema }), resolveOwnership, (req, res, next) => yearController.getAll(req, res, next));
-router.get('/:id', authenticate, validate({ params: idParamSchema, query: viewAsQuerySchema }), resolveOwnership, (req, res, next) => yearController.getById(req, res, next));
+router.get(
+  '/:id',
+  authenticate,
+  validate({ params: idParamSchema, query: viewAsQuerySchema }),
+  resolveOwnership,
+  assertOwnership('year', (req) => req.params.id),
+  (req, res, next) => yearController.getById(req, res, next)
+);
 router.post(
   '/',
   authenticate,

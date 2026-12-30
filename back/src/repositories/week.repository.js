@@ -17,9 +17,9 @@ class WeekRepository {
     return rows[0] || null;
   }
 
-  async create(monthId, weekNumber, startDate, endDate) {
+  async create(monthId, weekNumber, startDate, endDate, conn = db) {
     logger.info(`[WeekRepository] Insertando semana ${weekNumber} para mes ID: ${monthId}`);
-    const [result] = await db.query(
+    const [result] = await conn.query(
       'INSERT INTO weeks (month_id, week_number, start_date, end_date) VALUES (?, ?, ?, ?)',
       [monthId, weekNumber, startDate, endDate]
     );
@@ -46,11 +46,7 @@ class WeekRepository {
       );
       if (userRows.length > 0) return userRows[0];
     }
-    const [rows] = await db.query(
-      'SELECT * FROM weeks WHERE start_date <= ? AND end_date >= ? ORDER BY id ASC LIMIT 1',
-      [dateStr, dateStr]
-    );
-    return rows[0] || null;
+    return null;
   }
 }
 

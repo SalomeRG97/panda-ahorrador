@@ -69,8 +69,8 @@ class IncomeService {
             throw new AppError(404, 'Mes no encontrado');
           }
           targetMonthId = matchedWeek.month_id;
-        } else if (baseMonthId != null) {
-          await this.assertDateInMonth(date, baseMonthId);
+        } else {
+          throw new AppError(404, 'Mes no encontrado');
         }
       }
     }

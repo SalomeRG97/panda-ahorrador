@@ -6,13 +6,14 @@ const { validate } = require('../middlewares/validate.middleware');
 const { registerSchema, loginSchema } = require('../validators/auth.validator');
 const {
   loginLimiter,
+  loginIpLimiter,
   registerLimiter,
   refreshLimiter,
 } = require('../middlewares/rate-limit.middleware');
 
 // Rutas públicas / con cookie
 router.post('/register', registerLimiter, validate({ body: registerSchema }), (req, res, next) => authController.register(req, res, next));
-router.post('/login', loginLimiter, validate({ body: loginSchema }), (req, res, next) => authController.login(req, res, next));
+router.post('/login', loginIpLimiter, loginLimiter, validate({ body: loginSchema }), (req, res, next) => authController.login(req, res, next));
 router.post('/refresh', refreshLimiter, (req, res, next) => authController.refresh(req, res, next));
 router.post('/logout', (req, res, next) => authController.logout(req, res, next));
 

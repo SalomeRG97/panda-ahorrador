@@ -37,11 +37,15 @@ export const RecurrenceScopeModal: React.FC<Props> = ({
   };
 
   return (
-    <ModalPortal isOpen={isOpen}>
+    <ModalPortal isOpen={isOpen} onClose={onCancel}>
       <div className="google-modal-overlay" onClick={onCancel}>
-        <div
+        <form
           className="google-modal-card card-pastel"
           onClick={(e) => e.stopPropagation()}
+          onSubmit={(e) => {
+            e.preventDefault();
+            handleConfirm();
+          }}
           role="dialog"
           aria-modal="true"
           aria-labelledby="rec-modal-title"
@@ -58,43 +62,32 @@ export const RecurrenceScopeModal: React.FC<Props> = ({
           </p>
         )}
 
-        {/* GRUPO DE OPCIONES DE RADIO (EXACTO A GOOGLE CALENDAR) */}
-        <div className="google-radio-group" role="radiogroup">
-          {/* OPCIÓN 1: ESTE GASTO */}
-          <label
-            className={`google-radio-row ${selectedScope === 'single' ? 'selected' : ''}`}
-            onClick={() => setSelectedScope('single')}
-          >
-            <div className="google-radio-circle">
-              {selectedScope === 'single' && <div className="google-radio-dot"></div>}
-            </div>
-            <span className="google-radio-label">Este gasto</span>
-          </label>
-
-          {/* OPCIÓN 2: ESTE GASTO Y LOS POSTERIORES */}
-          <label
-            className={`google-radio-row ${selectedScope === 'future' ? 'selected' : ''}`}
-            onClick={() => setSelectedScope('future')}
-          >
-            <div className="google-radio-circle">
-              {selectedScope === 'future' && <div className="google-radio-dot"></div>}
-            </div>
-            <span className="google-radio-label">Este gasto y los posteriores</span>
-          </label>
-
-          {/* OPCIÓN 3: TODOS LOS GASTOS */}
-          <label
-            className={`google-radio-row ${selectedScope === 'all' ? 'selected' : ''}`}
-            onClick={() => setSelectedScope('all')}
-          >
-            <div className="google-radio-circle">
-              {selectedScope === 'all' && <div className="google-radio-dot"></div>}
-            </div>
-            <span className="google-radio-label">Todos los gastos</span>
-          </label>
+        <div className="google-radio-group" role="radiogroup" aria-labelledby="rec-modal-title">
+          {([
+            { value: 'single', label: 'Este gasto' },
+            { value: 'future', label: 'Este gasto y los posteriores' },
+            { value: 'all', label: 'Todos los gastos' },
+          ] as { value: RecurrenceScope; label: string }[]).map((opt) => (
+            <label
+              key={opt.value}
+              className={`google-radio-row ${selectedScope === opt.value ? 'selected' : ''}`}
+            >
+              <input
+                type="radio"
+                name="recurrence-scope"
+                value={opt.value}
+                checked={selectedScope === opt.value}
+                onChange={() => setSelectedScope(opt.value)}
+                className="sr-only-radio"
+              />
+              <div className="google-radio-circle" aria-hidden="true">
+                {selectedScope === opt.value && <div className="google-radio-dot"></div>}
+              </div>
+              <span className="google-radio-label">{opt.label}</span>
+            </label>
+          ))}
         </div>
 
-        {/* BOTONES DE ACCIÓN: CANCELAR Y ACEPTAR */}
         <div className="google-modal-actions">
           <button
             type="button"
@@ -104,14 +97,13 @@ export const RecurrenceScopeModal: React.FC<Props> = ({
             Cancelar
           </button>
           <button
-            type="button"
+            type="submit"
             className="google-btn-primary"
-            onClick={handleConfirm}
           >
             Aceptar
           </button>
         </div>
-      </div>
+      </form>
 
       <style>{`
         .google-modal-overlay {
@@ -182,6 +174,21 @@ export const RecurrenceScopeModal: React.FC<Props> = ({
           flex-direction: column;
           gap: 4px;
           margin: 12px 0 16px 0;
+        }
+        .sr-only-radio {
+          position: absolute;
+          width: 1px;
+          height: 1px;
+          padding: 0;
+          margin: -1px;
+          overflow: hidden;
+          clip: rect(0, 0, 0, 0);
+          white-space: nowrap;
+          border: 0;
+        }
+        .google-radio-row:focus-within {
+          outline: 2px solid #D4566A;
+          outline-offset: 2px;
         }
         .google-radio-row {
           display: flex;

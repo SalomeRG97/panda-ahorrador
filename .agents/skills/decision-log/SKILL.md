@@ -12,6 +12,30 @@ description: >-
 
 ---
 
+## [2026-12-16] Diseño del Módulo "Mi Negocio & Renta" (Freelance + Informe de Declaración de Renta) — Aprobado en diseño, pendiente de implementar
+- **Decisión:**
+  - Crear un módulo separado del presupuesto (`/api/business/*`, `/api/tax/*`) organizado por **año fiscal calendario (ene–dic)**, con tablas `clients`, `billing_documents` (solo cuentas de cobro y cotizaciones por ahora; consecutivo `UNIQUE(user_id, series, number)`), `document_payments`, `social_security_payments` (PILA ocasional), `employment_certificates` (certificado 220 de nómina), `assets_snapshot`, `tax_deductions` y `tax_parameters` (UVT por año, configurable).
+  - Clasificar los ingresos con `incomes.income_type` (`nomina` | `honorarios` | `reembolso` | `otro`). Al registrar el pago de una cuenta de cobro se **crea/actualiza/elimina automáticamente** el ingreso en el mes de la fecha de pago (`incomes.source_document_payment_id`).
+  - Los reembolsos (p. ej. una suscripción de IA que paga el empleador o cliente) se registran como gasto `is_reimbursable` + ingreso `reembolso` enlazado. No cuentan como ingreso real en los resúmenes, pero sí como consignación para los topes de renta.
+  - `payment_methods.kind` (`efectivo` | `debito` | `tarjeta_credito` | `ahorro`) para calcular los topes de consumos con tarjeta.
+  - El módulo y el informe de renta **nunca son visibles para usuarios `viewer`**.
+- **Por qué:** La usuaria es empleada con nómina y además freelance. Hasta ahora llevaba las cuentas de cobro en Excel y quiere declarar renta (por primera vez) de forma simple. La nómina se registra neta en el presupuesto, pero la DIAN exige valores brutos: por eso el informe usa el certificado 220.
+- **Consecuencia:** El informe de renta es un asistente de 5 pasos agrupado según el Formulario 210, con un semáforo de topes en UVT. Es un borrador de apoyo y no reemplaza la asesoría contable. Prioridad: tenerlo listo para el año gravable 2026 (se declara entre agosto y octubre de 2027).
+
+---
+
+## [2026-12-16] Remediación Integral post-Auditoría: Anti-IDOR en Lecturas, `real_amount` Nullable, Transacciones SQL, Modo `viewer` E2E y Endurecimiento Docker
+- **Decisión:**
+  1. **Seguridad y Sesiones:** Exigir `assertOwnership` en las 10 rutas `GET` por ID, filtrar siempre categorías por `(user_id IS NULL OR user_id = ?)`, validar *magic bytes* binarios en memoria al subir avatares con cabeceras `CSP sandbox` + `nosniff`, aplicar validación anti-CSRF en `/api/auth/refresh` y `/api/auth/logout`, y rotar tokens en `PUT /api/profile/password` para evitar sesiones zombie.
+  2. **Semántica Contable y `DECIMAL`:** Permitir `budget_expenses.real_amount NULL DEFAULT NULL` (`NULL` = pendiente de pago, `0` = ejecutado en `$ 0`), activar `decimalNumbers: true` en el pool MySQL2, excluir gastos extra del desglose presupuestado mensual y mostrar alerta visual no bloqueante cuando `"Retiro de ahorros"` supere el saldo acumulado en alcancía.
+  3. **Iconos Compatibles (`CategoryIcon`):** Soportar tanto emojis kawaii/finanzas como clases `fa-*` heredadas mediante `<CategoryIcon />` y un regex Unicode seguro en Zod.
+  4. **Compartición y Modo `viewer` (`?viewAs=`):** Inyectar automáticamente `?viewAs=<ownerId>` desde el interceptor de Axios a partir del selector de propietario activo en `AuthContext`/`Navbar`, y gobernar toda escritura en UI con `canEdit`.
+  5. **Base de Datos e Infraestructura:** Eliminar `CREATE TABLE` en runtime pasando a migraciones versionadas en `schema_migrations` (`003-integrity-and-nullable-real-amount.sql`), envolver operaciones multi-tabla en `db.withTransaction`, consolidar resúmenes anuales/semanales en consultas `GROUP BY` para no saturar las 4 conexiones de CleverCloud, ejecutar contenedores Docker sin `root` y validar todo en GitHub Actions CI (`npm test` + `npm run build`).
+- **Por qué:** Cerrar brechas de lectura cruzada y XSS por MIME spoofing detectadas en la segunda auditoría general, eliminar inconsistencias contables entre valores pendientes y pagos en `$ 0`, reducir cientos de queries N+1 sobre el límite gratuito de CleverCloud y habilitar por completo el flujo de usuarios `viewer`.
+- **Consecuencia:** Todo despliegue con cambios SQL debe ejecutar `cd back && npm run migrate-new`, y todo commit en `main` se valida con `npm test` (6 suites en backend) y `npm run build` (typecheck estricto + code splitting en frontend).
+
+---
+
 ## [2026-11-02] Saldo Acumulado de Ahorros Multimes y Desglose Completo de Ahorro Neto y Retiros
 - **Decisión:**
   1. Enriquecer `GET /api/months/:id` incorporando `savingsBalanceBefore` (saldo acumulado de ahorros de todos los meses anteriores del usuario: $\sum \text{Aportes previos} - \sum \text{Retiros previos con 'Retiro de ahorros'}$).
@@ -119,3 +143,13 @@ description: >-
   - Permitir que parejas, familiares o asesores visualicen el presupuesto sin riesgo de alterar registros.
   - Diferenciar contablemente los gastos pagados con el ingreso corriente del mes frente a los gastos cubiertos tomando dinero del ahorro acumulado.
 - **Consecuencia:** Los cálculos de resumen mensual y anual descuentan los gastos con `"Retiro de ahorros"` del bolsón de ahorro (`savings.amount`) y no del ingreso disponible del mes.
+
+---
+
+## [2026-12-16] Migraciones Automáticas Zero-Touch al Arranque para Auto-Deploy en Render
+- **Decisión:**
+  - Ejecutar `runStartupMigrations(pool)` (`back/src/config/startup-migrations.js`) desde `back/src/server.js` antes de `app.listen(...)`, reutilizando el pool compartido de MySQL sentencia por sentencia (`multipleStatements: false`) y registrando cada paso en `schema_migrations`.
+  - Configurar `maxIdle: Math.min(2, connectionLimit)` e `idleTimeout: 30000` en `back/src/config/database.js`, además de backoff exponencial ante `ER_TOO_MANY_USER_CONNECTIONS`.
+- **Por qué:**
+  - Render despliega automáticamente cada commit en `main` sin acceso SSH en el plan gratuito y con un breve traslape entre el contenedor viejo y el nuevo (rolling deploy) frente al límite duro de 5 conexiones de CleverCloud.
+- **Consecuencia:** Todo cambio de esquema nuevo debe registrarse en `startup-migrations.js` (y su archivo SQL en `back/database/migrations/`) para aplicarse sin intervención manual al hacer `git push origin main`.

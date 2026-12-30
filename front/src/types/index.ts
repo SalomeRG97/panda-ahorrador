@@ -31,6 +31,25 @@ export interface AuthResponse {
   mustChangePassword?: boolean;
 }
 
+export interface ChangePasswordResponse {
+  success: boolean;
+  message: string;
+  data?: {
+    user: User;
+    accessToken: string;
+  };
+}
+
+export interface ShareResponse {
+  message: string;
+  viewerName: string;
+}
+
+export interface PaymentMethod {
+  id: number;
+  name: string;
+}
+
 export interface Role {
   id: number;
   name: string;
@@ -100,7 +119,7 @@ export interface BudgetExpense {
   date: string;
   concept: string;
   budget_amount: number;
-  real_amount?: number;
+  real_amount?: number | null;
   payment_method?: string;
   category_name?: string;
   category_color?: string;
@@ -122,7 +141,7 @@ export interface PendingBudgetExpense {
   date: string;
   concept: string;
   budget_amount: number;
-  real_amount?: number;
+  real_amount?: number | null;
   payment_method?: string;
   recurrence_id?: number | null;
   recurrence_frequency?: RecurrenceFrequency | null;
@@ -235,10 +254,33 @@ export interface AnnualSummary {
     savings: number;
     savingsWithdrawn?: number;
     savingsNet?: number;
+    savingsBalanceBeforeYear?: number;
+    savingsAccumulatedEnd?: number;
     fixed: number;
     remaining: number;
   };
   months: MonthSummaryItem[];
+}
+
+export interface MonthDetails {
+  month: Month;
+  weeks: Week[];
+  incomes: Income[];
+  saving: number;
+  savingsBalanceBefore?: number;
+  budgetExpenses: BudgetExpense[];
+  extraExpenses: ExtraExpense[];
+  challenge: Challenge | null;
+  challengeProgress: ChallengeDayProgress[];
+}
+
+export interface MonthCategoryWeeklyItem {
+  categoryId: number;
+  categoryName: string;
+  categoryColor: string;
+  categoryIcon: string;
+  weeks: { weekId: number; weekNumber: number; total: number }[];
+  monthTotal: number;
 }
 
 export interface CategoryChartData {

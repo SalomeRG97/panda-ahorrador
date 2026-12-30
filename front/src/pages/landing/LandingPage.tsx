@@ -1,14 +1,24 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ApiService } from '../../services/api.service';
+import { useAuth } from '../../context/AuthContext';
+import { CategoryIcon } from '../../components/common/CategoryIcon';
 import { Category, TodayShortcuts } from '../../types';
 
 export const LandingPage: React.FC = () => {
+  const { canEdit, hasRole, sharedOwners, viewAsOwnerId, activeOwner } = useAuth();
   const [categories, setCategories] = useState<Category[]>([]);
   const [shortcuts, setShortcuts] = useState<TodayShortcuts | null>(null);
   const [isManualOpen, setIsManualOpen] = useState(false);
 
+  const isViewerWithoutShares = hasRole('viewer') && sharedOwners.length === 0;
+
   useEffect(() => {
+    if (isViewerWithoutShares) {
+      setShortcuts(null);
+      return;
+    }
+
     ApiService.getCategories()
       .then(setCategories)
       .catch((err) => console.error('Error al cargar categorías:', err));
@@ -16,7 +26,7 @@ export const LandingPage: React.FC = () => {
     ApiService.getTodayShortcuts()
       .then(setShortcuts)
       .catch((err) => console.error('Error al cargar accesos directos de hoy:', err));
-  }, []);
+  }, [viewAsOwnerId, isViewerWithoutShares]);
 
   const toggleManual = () => {
     setIsManualOpen((prev) => !prev);
@@ -24,6 +34,33 @@ export const LandingPage: React.FC = () => {
 
   return (
     <div className="landing-container animate-fade-in-up">
+      {hasRole('viewer') && (
+        <div
+          className="card-pastel"
+          style={{
+            padding: '14px 20px',
+            background: '#EBF8FF',
+            border: '1.5px solid #A8D8EA',
+            color: '#1E4E63',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '10px',
+          }}
+        >
+          <span>
+            <i className="fa-solid fa-eye"></i>{' '}
+            {activeOwner
+              ? `Modo solo lectura — Estás consultando las finanzas compartidas de ${activeOwner.owner_name}.`
+              : 'Modo Observador (Viewer) — Aún no tienes presupuestos compartidos contigo.'}
+          </span>
+          <Link to="/share" className="btn-pastel btn-secondary-pastel btn-sm">
+            Ver Compartidos
+          </Link>
+        </div>
+      )}
+
       {/* WIDGETS DE ACCESO DIRECTO (SEGÚN LA FECHA DE HOY) */}
       <section className="shortcuts-section">
         <div className="shortcuts-header">
@@ -36,9 +73,15 @@ export const LandingPage: React.FC = () => {
           <div className="shortcut-card card-pastel">
             <div className="shortcut-icon-wrapper bg-icon-year">📅</div>
             <div className="shortcut-info">
-              <span className="shortcut-tag">Año {shortcuts?.currentYearNum}</span>
+              <span className="shortcut-tag">
+                {shortcuts?.currentYearNum ? `Año ${shortcuts.currentYearNum}` : 'Año Actual'}
+              </span>
               <h3 className="shortcut-name">
-                {shortcuts?.year ? `Año ${shortcuts.year.year}` : `Año ${shortcuts?.currentYearNum || ''}`}
+                {shortcuts?.year
+                  ? `Año ${shortcuts.year.year}`
+                  : shortcuts?.currentYearNum
+                    ? `Año ${shortcuts.currentYearNum}`
+                    : 'Cargando...'}
               </h3>
               <p className="shortcut-desc">Dashboard Anual</p>
             </div>
@@ -46,9 +89,13 @@ export const LandingPage: React.FC = () => {
               <Link to={`/years/${shortcuts.year.id}`} className="btn-pastel btn-primary-pastel btn-shortcut">
                 Ir al Año <i className="fa-solid fa-arrow-right"></i>
               </Link>
-            ) : (
+            ) : canEdit ? (
               <Link to="/years" className="btn-pastel btn-secondary-pastel btn-shortcut">
                 Crear Año <i className="fa-solid fa-plus"></i>
+              </Link>
+            ) : (
+              <Link to="/share" className="btn-pastel btn-secondary-pastel btn-shortcut">
+                Ver Compartidos <i className="fa-solid fa-share-nodes"></i>
               </Link>
             )}
           </div>
@@ -204,23 +251,26 @@ export const LandingPage: React.FC = () => {
               <div className="categories-grid">
                 {categories.map((cat) => (
                   <div key={cat.id} className="category-card" style={{ backgroundColor: cat.color }}>
-                    <span className="category-icon">{cat.icon}</span>
+                    <span className="category-icon">
+                      <CategoryIcon icon={cat.icon} />
+                    </span>
                     <span className="category-name">{cat.name}</span>
                   </div>
                 ))}
               </div>
 
-              {/* NOTA EDITAR CATEGORÍAS EN CONFIGURACIÓN */}
-              <div className="settings-notice-card card-pastel">
-                <div className="notice-icon">⚙️</div>
-                <div className="notice-text">
-                  <strong>¿Quieres modificar o crear más categorías?</strong>
-                  <p>Puedes editar los nombres, colores e iconos de tus categorías en cualquier momento desde la sección de <strong>Configuración</strong>.</p>
+              {canEdit && (
+                <div className="settings-notice-card card-pastel">
+                  <div className="notice-icon">⚙️</div>
+                  <div className="notice-text">
+                    <strong>¿Quieres modificar o crear más categorías?</strong>
+                    <p>Puedes editar los nombres, colores e iconos de tus categorías en cualquier momento desde la sección de <strong>Configuración</strong>.</p>
+                  </div>
+                  <Link to="/settings" className="btn-pastel btn-secondary-pastel btn-settings">
+                    <i className="fa-solid fa-gear"></i> Ir a Configuración
+                  </Link>
                 </div>
-                <Link to="/settings" className="btn-pastel btn-secondary-pastel btn-settings">
-                  <i className="fa-solid fa-gear"></i> Ir a Configuración
-                </Link>
-              </div>
+              )}
             </div>
           </div>
         )}

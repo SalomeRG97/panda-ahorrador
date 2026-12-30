@@ -7,12 +7,19 @@ import { AuthService } from '../../services/auth.service';
 import { Category } from '../../types';
 import { getAvatarUrl } from '../../config/environment';
 import { ModalPortal } from '../../components/common/ModalPortal';
+import { CategoryIcon } from '../../components/common/CategoryIcon';
+
+const CATEGORY_EMOJI_PALETTE = [
+  '🏠', '🍔', '🛒', '🚗', '💊', '🎮', '✈️', '📚',
+  '🐾', '🎁', '💡', '📱', '☕', '🏋️', '👗', '🐼',
+];
 
 export const SettingsPage: React.FC = () => {
-  const { currentUser, reloadProfile, logoutAll } = useAuth();
+  const { currentUser, updateUser, reloadProfile, logoutAll, hasRole } = useAuth();
   const { success, error, warning, confirm } = useToast();
   const navigate = useNavigate();
 
+  const canManageCatalogs = !hasRole('viewer');
   const [activeTab, setActiveTab] = useState<'profile' | 'categories' | 'paymentMethods'>('profile');
 
   // Datos Perfil
@@ -34,12 +41,14 @@ export const SettingsPage: React.FC = () => {
   const [categories, setCategories] = useState<Category[]>([]);
   const [showCatModal, setShowCatModal] = useState(false);
   const [editingCatId, setEditingCatId] = useState<number | null>(null);
-  const [catForm, setCatForm] = useState({ name: '', color: '#F4A6C1', icon: 'fa-box' });
+  const [savingCat, setSavingCat] = useState(false);
+  const [catForm, setCatForm] = useState({ name: '', color: '#F4A6C1', icon: '📦' });
 
   // Medios de pago
   const [paymentMethods, setPaymentMethods] = useState<{ id: number; name: string }[]>([]);
   const [showPmModal, setShowPmModal] = useState(false);
   const [editingPmId, setEditingPmId] = useState<number | null>(null);
+  const [savingPm, setSavingPm] = useState(false);
   const [pmName, setPmName] = useState('');
 
   useEffect(() => {
@@ -48,9 +57,14 @@ export const SettingsPage: React.FC = () => {
       setUsername(currentUser.username);
       setEmail(currentUser.email);
     }
-    loadCategories();
-    loadPaymentMethods();
-  }, [currentUser]);
+  }, [currentUser?.name, currentUser?.username, currentUser?.email]);
+
+  useEffect(() => {
+    if (canManageCatalogs) {
+      loadCategories();
+      loadPaymentMethods();
+    }
+  }, [currentUser?.id, canManageCatalogs]);
 
   const loadPaymentMethods = () => {
     ApiService.getPaymentMethods().then(setPaymentMethods).catch(console.error);
@@ -68,12 +82,15 @@ export const SettingsPage: React.FC = () => {
     setShowPmModal(true);
   };
 
-  const savePaymentMethod = async () => {
+  const savePaymentMethod = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (savingPm) return;
     const trimmed = pmName.trim();
     if (!trimmed) {
       warning('Escribe el nombre del medio de pago');
       return;
     }
+    setSavingPm(true);
     try {
       if (editingPmId) {
         await ApiService.updatePaymentMethod(editingPmId, trimmed);
@@ -86,6 +103,8 @@ export const SettingsPage: React.FC = () => {
       loadPaymentMethods();
     } catch (err: any) {
       error(err.response?.data?.message || 'Error al guardar medio de pago');
+    } finally {
+      setSavingPm(false);
     }
   };
 
@@ -156,7 +175,10 @@ export const SettingsPage: React.FC = () => {
 
     setLoadingPassword(true);
     try {
-      await AuthService.changePassword(oldPassword, newPassword);
+      const res = await AuthService.changePassword(oldPassword, newPassword);
+      if (res?.data?.user) {
+        updateUser(res.data.user);
+      }
       success('Contraseña actualizada con éxito 🔐');
       setOldPassword('');
       setNewPassword('');
@@ -200,7 +222,7 @@ export const SettingsPage: React.FC = () => {
   // Categorías CRUD
   const openCatModal = () => {
     setEditingCatId(null);
-    setCatForm({ name: '', color: '#F4A6C1', icon: 'fa-box' });
+    setCatForm({ name: '', color: '#F4A6C1', icon: '📦' });
     setShowCatModal(true);
   };
 
@@ -210,12 +232,15 @@ export const SettingsPage: React.FC = () => {
     setShowCatModal(true);
   };
 
-  const saveCategory = async () => {
-    if (!catForm.name || !catForm.color || !catForm.icon) {
+  const saveCategory = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (savingCat) return;
+    if (!catForm.name.trim() || !catForm.color || !catForm.icon.trim()) {
       warning('Por favor completa todos los campos de la categoría');
       return;
     }
 
+    setSavingCat(true);
     try {
       if (editingCatId) {
         await ApiService.updateCategory(editingCatId, catForm);
@@ -228,6 +253,8 @@ export const SettingsPage: React.FC = () => {
       loadCategories();
     } catch (err: any) {
       error(err.response?.data?.message || 'Error al guardar categoría');
+    } finally {
+      setSavingCat(false);
     }
   };
 
@@ -257,12 +284,16 @@ export const SettingsPage: React.FC = () => {
         <button className={`tab-btn ${activeTab === 'profile' ? 'active' : ''}`} onClick={() => setActiveTab('profile')}>
           <i className="fa-solid fa-user-gear"></i> Perfil & Seguridad
         </button>
-        <button className={`tab-btn ${activeTab === 'categories' ? 'active' : ''}`} onClick={() => setActiveTab('categories')}>
-          <i className="fa-solid fa-tags"></i> Categorías Personalizadas
-        </button>
-        <button className={`tab-btn ${activeTab === 'paymentMethods' ? 'active' : ''}`} onClick={() => setActiveTab('paymentMethods')}>
-          <i className="fa-solid fa-credit-card"></i> Medios de Pago
-        </button>
+        {canManageCatalogs && (
+          <>
+            <button className={`tab-btn ${activeTab === 'categories' ? 'active' : ''}`} onClick={() => setActiveTab('categories')}>
+              <i className="fa-solid fa-tags"></i> Categorías Personalizadas
+            </button>
+            <button className={`tab-btn ${activeTab === 'paymentMethods' ? 'active' : ''}`} onClick={() => setActiveTab('paymentMethods')}>
+              <i className="fa-solid fa-credit-card"></i> Medios de Pago
+            </button>
+          </>
+        )}
       </div>
 
       {/* TAB 1: PERFIL & SEGURIDAD */}
@@ -466,7 +497,9 @@ export const SettingsPage: React.FC = () => {
             {categories.map((cat) => (
               <div key={cat.id} className="category-card card-pastel" style={{ borderLeft: `6px solid ${cat.color}` }}>
                 <div className="cat-card-top">
-                  <span className="cat-icon-badge">{cat.icon}</span>
+                  <span className="cat-icon-badge">
+                    <CategoryIcon icon={cat.icon} />
+                  </span>
                   <div className="cat-info">
                     <h4>{cat.name}</h4>
                     <span className={`cat-badge ${cat.isGlobal ? 'global' : ''}`}>
@@ -564,85 +597,127 @@ export const SettingsPage: React.FC = () => {
 
       {/* MODAL MEDIO DE PAGO */}
       {showPmModal && (
-        <ModalPortal isOpen={showPmModal}>
+        <ModalPortal isOpen={showPmModal} onClose={() => setShowPmModal(false)}>
           <div className="modal-overlay" onClick={() => setShowPmModal(false)}>
-            <div className="modal-card card-pastel" onClick={(e) => e.stopPropagation()}>
+            <form
+              className="modal-card card-pastel"
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={savePaymentMethod}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="pm-modal-title"
+            >
               <div className="modal-header">
-                <h3>{editingPmId ? '💳 Editar Medio de Pago' : '💳 Nuevo Medio de Pago'}</h3>
-                <button onClick={() => setShowPmModal(false)} className="close-btn">&times;</button>
+                <h3 id="pm-modal-title">{editingPmId ? '💳 Editar Medio de Pago' : '💳 Nuevo Medio de Pago'}</h3>
+                <button type="button" onClick={() => setShowPmModal(false)} className="close-btn" aria-label="Cerrar">&times;</button>
               </div>
               <div className="modal-body">
                 <div className="form-group">
-                  <label>Nombre:</label>
+                  <label htmlFor="pmNameInput">Nombre:</label>
                   <input
+                    id="pmNameInput"
                     type="text"
                     value={pmName}
                     maxLength={50}
                     onChange={(e) => setPmName(e.target.value)}
-                    onKeyDown={(e) => e.key === 'Enter' && savePaymentMethod()}
                     placeholder="Ej: Visa, Efectivo, Nequi"
                     className="form-control"
                     autoFocus
+                    required
                   />
                 </div>
               </div>
               <div className="modal-footer">
-                <button onClick={() => setShowPmModal(false)} className="btn-pastel btn-secondary-pastel">
+                <button type="button" onClick={() => setShowPmModal(false)} className="btn-pastel btn-secondary-pastel" disabled={savingPm}>
                   Cancelar
                 </button>
-                <button onClick={savePaymentMethod} className="btn-pastel btn-primary-pastel">
-                  <i className="fa-solid fa-check"></i> Guardar
+                <button type="submit" className="btn-pastel btn-primary-pastel" disabled={savingPm}>
+                  <i className="fa-solid fa-check"></i> {savingPm ? 'Guardando...' : 'Guardar'}
                 </button>
               </div>
-            </div>
+            </form>
           </div>
         </ModalPortal>
       )}
 
       {/* MODAL CREAR/EDITAR CATEGORÍA */}
       {showCatModal && (
-        <ModalPortal isOpen={showCatModal}>
+        <ModalPortal isOpen={showCatModal} onClose={() => setShowCatModal(false)}>
           <div className="modal-overlay" onClick={() => setShowCatModal(false)}>
-            <div className="modal-card card-pastel" onClick={(e) => e.stopPropagation()}>
+            <form
+              className="modal-card card-pastel"
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={saveCategory}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="cat-modal-title"
+            >
               <div className="modal-header">
-                <h3>{editingCatId ? '🌸 Editar Categoría' : '🌸 Crear Categoría Personal'}</h3>
-                <button onClick={() => setShowCatModal(false)} className="close-btn">&times;</button>
+                <h3 id="cat-modal-title">{editingCatId ? '🌸 Editar Categoría' : '🌸 Crear Categoría Personal'}</h3>
+                <button type="button" onClick={() => setShowCatModal(false)} className="close-btn" aria-label="Cerrar">&times;</button>
               </div>
               <div className="modal-body">
                 <div className="form-group">
-                  <label>Nombre de la Categoría:</label>
+                  <label htmlFor="catNameInput">Nombre de la Categoría:</label>
                   <input
+                    id="catNameInput"
                     type="text"
                     value={catForm.name}
                     onChange={(e) => setCatForm({ ...catForm, name: e.target.value })}
                     placeholder="Ej: Suscripciones, Educación"
                     className="form-control"
+                    maxLength={50}
+                    required
                   />
                 </div>
                 <div className="form-group">
-                  <label>Icono (solo [a-z0-9- ], máx. 30):</label>
+                  <label htmlFor="catIconInput">Emoji o Icono:</label>
                   <div className="emoji-picker-row">
-                    <input
-                      type="text"
-                      value={catForm.icon}
-                      onChange={(e) => setCatForm({ ...catForm, icon: e.target.value })}
-                      maxLength={30}
-                      placeholder="Ej: fa-tv, home, tag"
-                      className="form-control emoji-input"
-                    />
-                    <div className="emoji-shortcuts">
-                      {['fa-tv', 'fa-book', 'fa-gamepad', 'fa-plane', 'fa-pills', 'fa-bag-shopping', 'fa-mug-hot', 'fa-dumbbell'].map((iconName) => (
-                        <span key={iconName} onClick={() => setCatForm({ ...catForm, icon: iconName })} title={iconName}>
-                          <i className={`fa-solid ${iconName}`}></i>
-                        </span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <span
+                        className="cat-icon-badge"
+                        style={{ width: '40px', height: '40px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
+                      >
+                        <CategoryIcon icon={catForm.icon} />
+                      </span>
+                      <input
+                        id="catIconInput"
+                        type="text"
+                        value={catForm.icon}
+                        onChange={(e) => setCatForm({ ...catForm, icon: e.target.value })}
+                        maxLength={30}
+                        placeholder="Ej: 🏠, 🍔 o fa-tv"
+                        className="form-control emoji-input"
+                        required
+                      />
+                    </div>
+                    <div className="emoji-shortcuts" role="group" aria-label="Selector rápido de emojis">
+                      {CATEGORY_EMOJI_PALETTE.map((emoji) => (
+                        <button
+                          type="button"
+                          key={emoji}
+                          onClick={() => setCatForm({ ...catForm, icon: emoji })}
+                          title={`Elegir ${emoji}`}
+                          style={{
+                            border: catForm.icon === emoji ? '2px solid #D4566A' : '1px solid #F4A6C1',
+                            background: catForm.icon === emoji ? '#FFE5EC' : '#FFF8FA',
+                            borderRadius: '8px',
+                            padding: '4px 7px',
+                            cursor: 'pointer',
+                            fontSize: '1.1rem',
+                          }}
+                        >
+                          {emoji}
+                        </button>
                       ))}
                     </div>
                   </div>
                 </div>
                 <div className="form-group">
-                  <label>Color representativo:</label>
+                  <label htmlFor="catColorInput">Color representativo:</label>
                   <div className="color-picker-row">
                     <input
+                      id="catColorInput"
                       type="color"
                       value={catForm.color}
                       onChange={(e) => setCatForm({ ...catForm, color: e.target.value })}
@@ -650,6 +725,7 @@ export const SettingsPage: React.FC = () => {
                     />
                     <input
                       type="text"
+                      aria-label="Código hexadecimal de color"
                       value={catForm.color}
                       onChange={(e) => setCatForm({ ...catForm, color: e.target.value })}
                       className="form-control hex-input"
@@ -659,14 +735,14 @@ export const SettingsPage: React.FC = () => {
                 </div>
               </div>
               <div className="modal-footer">
-                <button onClick={() => setShowCatModal(false)} className="btn-pastel btn-secondary-pastel">
+                <button type="button" onClick={() => setShowCatModal(false)} className="btn-pastel btn-secondary-pastel" disabled={savingCat}>
                   Cancelar
                 </button>
-                <button onClick={saveCategory} className="btn-pastel btn-primary-pastel">
-                  <i className="fa-solid fa-check"></i> Guardar
+                <button type="submit" className="btn-pastel btn-primary-pastel" disabled={savingCat}>
+                  <i className="fa-solid fa-check"></i> {savingCat ? 'Guardando...' : 'Guardar'}
                 </button>
               </div>
-            </div>
+            </form>
           </div>
         </ModalPortal>
       )}
@@ -686,7 +762,7 @@ export const SettingsPage: React.FC = () => {
           color: var(--accent-red);
           margin: 0;
         }
-        h2 {
+        .settings-container h2 {
           font-size: 1.5rem;
           color: var(--text-dark);
           margin-top: 2px;

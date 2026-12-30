@@ -1,5 +1,14 @@
-import { api, refreshAccessToken } from './api';
-import { User, LoginRequest, RegisterRequest, AuthResponse, SharedOwner, SharedViewer } from '../types';
+import { api, refreshAccessToken, setAccessToken } from './api';
+import {
+  User,
+  LoginRequest,
+  RegisterRequest,
+  AuthResponse,
+  ChangePasswordResponse,
+  ShareResponse,
+  SharedOwner,
+  SharedViewer,
+} from '../types';
 
 export const AuthService = {
   async login(credentials: LoginRequest): Promise<AuthResponse> {
@@ -34,8 +43,11 @@ export const AuthService = {
     return res.data.data;
   },
 
-  async changePassword(oldPassword: string, newPassword: string): Promise<any> {
-    const res = await api.put<{ success: boolean; message: string }>('/profile/password', { oldPassword, newPassword });
+  async changePassword(oldPassword: string, newPassword: string): Promise<ChangePasswordResponse> {
+    const res = await api.put<ChangePasswordResponse>('/profile/password', { oldPassword, newPassword });
+    if (res.data?.data?.accessToken) {
+      setAccessToken(res.data.data.accessToken);
+    }
     return res.data;
   },
 
@@ -50,40 +62,61 @@ export const AuthService = {
     return res.data.data;
   },
 
-  // ADMIN USERS
-  async getUsers(): Promise<User[]> {
-    const res = await api.get<{ success: boolean; data: User[] }>('/users');
+  // ADMIN USERS (/api/admin/users)
+  async getAdminUsers(): Promise<User[]> {
+    const res = await api.get<{ success: boolean; data: User[] }>('/admin/users');
     return res.data.data;
   },
 
-  async updateUserRole(id: number, role: 'admin' | 'regular' | 'viewer'): Promise<User> {
-    const res = await api.put<{ success: boolean; data: User }>(`/users/${id}/role`, { role });
+  async createAdminUser(data: {
+    name: string;
+    username: string;
+    email: string;
+    role: 'admin' | 'regular' | 'viewer';
+    isActive?: boolean;
+    password?: string;
+  }): Promise<User> {
+    const res = await api.post<{ success: boolean; data: User }>('/admin/users', data);
     return res.data.data;
   },
 
-  async deleteUser(id: number): Promise<boolean> {
-    const res = await api.delete<{ success: boolean }>(`/users/${id}`);
-    return res.data.success;
+  async updateAdminUser(
+    id: number,
+    data: {
+      name?: string;
+      username?: string;
+      email?: string;
+      role?: 'admin' | 'regular' | 'viewer';
+      isActive?: boolean;
+    }
+  ): Promise<User> {
+    const res = await api.put<{ success: boolean; data: User }>(`/admin/users/${id}`, data);
+    return res.data.data;
   },
 
-  // SHARE MANAGEMENT
+  async toggleAdminUserStatus(id: number, isActive: boolean): Promise<User> {
+    const res = await api.put<{ success: boolean; data: User }>(`/admin/users/${id}/status`, { isActive });
+    return res.data.data;
+  },
+
+  // SHARE MANAGEMENT (/api/share/*)
   async getSharedViewers(): Promise<SharedViewer[]> {
-    const res = await api.get<{ success: boolean; data: SharedViewer[] }>('/share/viewers');
+    const res = await api.get<{ success: boolean; data: SharedViewer[] }>('/share/my-viewers');
     return res.data.data;
   },
 
   async getSharedOwners(): Promise<SharedOwner[]> {
-    const res = await api.get<{ success: boolean; data: SharedOwner[] }>('/share/owners');
+    const res = await api.get<{ success: boolean; data: SharedOwner[] }>('/share/shared-with-me');
     return res.data.data;
   },
 
-  async addViewerByEmail(email: string): Promise<SharedViewer> {
-    const res = await api.post<{ success: boolean; data: SharedViewer }>('/share/viewers', { email });
-    return res.data.data;
+  async addViewerByEmail(email: string): Promise<ShareResponse> {
+    const res = await api.post<{ success: boolean; message: string; data: ShareResponse }>('/share', { email });
+    return res.data.data || { message: res.data.message, viewerName: email };
   },
 
-  async removeViewer(id: number): Promise<boolean> {
-    const res = await api.delete<{ success: boolean }>(`/share/viewers/${id}`);
+  async removeViewer(viewerId: number): Promise<boolean> {
+    const res = await api.delete<{ success: boolean }>(`/share/${viewerId}`);
     return res.data.success;
   },
 };

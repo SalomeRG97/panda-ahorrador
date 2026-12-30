@@ -58,6 +58,27 @@ const refreshLimiter = createLimiter({
   keyGenerator: (req) => getNormalizedIp(req),
 });
 
+// /api/auth/login (anti password-spraying por IP sola): 25 intentos por 15 min
+const loginIpLimiter = createLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 25,
+  keyGenerator: (req) => getNormalizedIp(req),
+});
+
+// /api/profile/avatar: 10 subidas por hora por usuario/IP
+const uploadLimiter = createLimiter({
+  windowMs: 60 * 60 * 1000,
+  max: 10,
+  keyGenerator: (req) => (req.user?.id ? `user:${req.user.id}` : getNormalizedIp(req)),
+});
+
+// POST /api/share: 15 intentos por 15 min por usuario/IP
+const shareLimiter = createLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  keyGenerator: (req) => (req.user?.id ? `share:${req.user.id}` : getNormalizedIp(req)),
+});
+
 // Global /api: 300 por 15 min
 const apiLimiter = createLimiter({
   windowMs: 15 * 60 * 1000,
@@ -67,8 +88,11 @@ const apiLimiter = createLimiter({
 
 module.exports = {
   loginLimiter,
+  loginIpLimiter,
   registerLimiter,
   refreshLimiter,
+  uploadLimiter,
+  shareLimiter,
   apiLimiter,
 };
 

@@ -1,16 +1,24 @@
 const authService = require('../services/auth.service');
 const config = require('../config/environment');
 const logger = require('../config/logger');
+const AppError = require('../utils/app-error');
 
 const REFRESH_COOKIE_NAME = 'refreshToken';
 const REFRESH_COOKIE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 días
 
 function getRefreshCookieOptions() {
   const isProd = config.nodeEnv === 'production';
+  const configuredSameSite = (process.env.COOKIE_SAME_SITE || '').trim().toLowerCase();
+  const sameSite =
+    configuredSameSite === 'lax' || configuredSameSite === 'strict' || configuredSameSite === 'none'
+      ? configuredSameSite
+      : isProd
+        ? 'none'
+        : 'lax';
   return {
     httpOnly: true,
-    secure: isProd,
-    sameSite: isProd ? 'none' : 'lax',
+    secure: isProd || sameSite === 'none',
+    sameSite,
     path: '/api/auth',
     maxAge: REFRESH_COOKIE_MAX_AGE_MS,
   };
@@ -30,6 +38,46 @@ function getRequestMeta(req) {
     userAgent: req.headers?.['user-agent'] || null,
     ip: req.ip || req.socket?.remoteAddress || null,
   };
+}
+
+/**
+ * Protección anti-CSRF para endpoints autenticados por cookie (SameSite=None):
+ * - Si viene Origin, debe pertenecer a allowedOrigins.
+ * - Si no viene Origin pero sí Referer, su origin debe pertenecer a allowedOrigins.
+ * - Si el navegador marca Sec-Fetch-Site: cross-site y no envió ni Origin permitido
+ *   ni cabecera personalizada X-Requested-With (que fuerza preflight CORS), se rechaza con 403.
+ */
+function assertTrustedCookieOrigin(req) {
+  const isAllowedOrigin = req.app?.locals?.isAllowedOrigin;
+  if (typeof isAllowedOrigin !== 'function') return;
+
+  const origin = req.headers?.origin;
+  if (origin) {
+    if (!isAllowedOrigin(origin, req)) {
+      throw new AppError(403, 'Origen no autorizado para operación de sesión', 'CSRF_ORIGIN_DENIED');
+    }
+    return;
+  }
+
+  const referer = req.headers?.referer;
+  if (referer) {
+    let refererOrigin = '';
+    try {
+      refererOrigin = new URL(referer).origin;
+    } catch (_) {
+      refererOrigin = '';
+    }
+    if (!isAllowedOrigin(refererOrigin, req)) {
+      throw new AppError(403, 'Referer no autorizado para operación de sesión', 'CSRF_REFERER_DENIED');
+    }
+    return;
+  }
+
+  const secFetchSite = String(req.headers?.['sec-fetch-site'] || '').toLowerCase();
+  const hasCustomHeader = Boolean(req.headers?.['x-requested-with']);
+  if (secFetchSite === 'cross-site' && !hasCustomHeader) {
+    throw new AppError(403, 'Petición cross-site bloqueada por protección CSRF', 'CSRF_BLOCKED');
+  }
 }
 
 class AuthController {
@@ -72,6 +120,7 @@ class AuthController {
 
   async refresh(req, res, next) {
     try {
+      assertTrustedCookieOrigin(req);
       const refreshToken = req.cookies?.[REFRESH_COOKIE_NAME];
       logger.info('[AuthController] POST /api/auth/refresh');
       const result = await authService.refreshToken(refreshToken, getRequestMeta(req));
@@ -92,6 +141,7 @@ class AuthController {
 
   async logout(req, res, next) {
     try {
+      assertTrustedCookieOrigin(req);
       const refreshToken = req.cookies?.[REFRESH_COOKIE_NAME];
       logger.info('[AuthController] POST /api/auth/logout');
       await authService.logout(refreshToken);
@@ -134,5 +184,8 @@ class AuthController {
 const controller = new AuthController();
 controller.REFRESH_COOKIE_NAME = REFRESH_COOKIE_NAME;
 controller.getRefreshCookieOptions = getRefreshCookieOptions;
+controller.setRefreshCookie = setRefreshCookie;
+controller.clearRefreshCookie = clearRefreshCookie;
+controller.getRequestMeta = getRequestMeta;
 
 module.exports = controller;

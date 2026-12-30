@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { ApiService } from '../../services/api.service';
+import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { Year, AnnualSummary, CategoryChartData } from '../../types';
 import { formatCurrency } from '../../utils/formatters';
@@ -31,6 +32,7 @@ export const YearDashboardPage: React.FC = () => {
   const { yearId } = useParams<{ yearId: string }>();
   const idNum = parseInt(yearId || '0', 10);
 
+  const { viewAsOwnerId } = useAuth();
   const [yearData, setYearData] = useState<Year | null>(null);
   const [summary, setSummary] = useState<AnnualSummary | null>(null);
   const [categoryChartData, setCategoryChartData] = useState<CategoryChartData[]>([]);
@@ -51,7 +53,7 @@ export const YearDashboardPage: React.FC = () => {
     ApiService.getAnnualCategoryCharts(idNum)
       .then(setCategoryChartData)
       .catch((err) => console.error('Error al cargar gráficos por categoría:', err));
-  }, [idNum]);
+  }, [idNum, viewAsOwnerId]);
 
   if (!yearData) {
     return (
@@ -77,12 +79,15 @@ export const YearDashboardPage: React.FC = () => {
         backgroundColor: '#D4566A',
       },
       {
-        label: 'Ahorros',
-        data: summary?.months.map((m) => m.savings) || [],
+        label: 'Ahorro Neto',
+        data:
+          summary?.months.map((m) =>
+            m.savingsNet !== undefined ? m.savingsNet : m.savings - (m.savingsWithdrawn || 0)
+          ) || [],
         backgroundColor: '#F4C430',
       },
       {
-        label: 'Gastos Fijos',
+        label: 'Presupuestado',
         data: summary?.months.map((m) => m.fixed) || [],
         backgroundColor: '#5A82E6',
       },
@@ -97,10 +102,17 @@ export const YearDashboardPage: React.FC = () => {
     },
   };
 
-  // Data for Doughnut Chart (Categories)
-  const doughnutLabels = categoryChartData.map((c) => c.categoryName);
-  const doughnutValues = categoryChartData.map((c) => (c.monthlyData || []).reduce((sum, val) => sum + val, 0));
-  const doughnutBgColors = categoryChartData.map((c) => c.categoryColor);
+  // Filtrar solo categorías con gasto > 0 para un gráfico limpio y empty state real
+  const activeCategories = categoryChartData
+    .map((c) => ({
+      ...c,
+      total: (c.monthlyData || []).reduce((sum, val) => sum + Number(val || 0), 0),
+    }))
+    .filter((c) => c.total > 0);
+
+  const doughnutLabels = activeCategories.map((c) => c.categoryName);
+  const doughnutValues = activeCategories.map((c) => c.total);
+  const doughnutBgColors = activeCategories.map((c) => c.categoryColor);
 
   const doughnutData = {
     labels: doughnutLabels,
@@ -156,9 +168,12 @@ export const YearDashboardPage: React.FC = () => {
             <div className="metric-info">
               <span className="metric-label">Ahorro Neto Anual</span>
               <span className="metric-value">{formatCurrency(summary.totals.savingsNet ?? (summary.totals.savings - (summary.totals.savingsWithdrawn || 0)))}</span>
-              {(summary.totals.savingsWithdrawn || 0) > 0 && (
-                <span style={{ fontSize: '0.78rem', color: '#6A5B7B', marginTop: '3px' }}>
+              {((summary.totals.savingsWithdrawn || 0) > 0 || (summary.totals.savingsBalanceBeforeYear || 0) !== 0) && (
+                <span style={{ fontSize: '0.76rem', color: '#6A5B7B', marginTop: '3px' }}>
                   Aportado: {formatCurrency(summary.totals.savings)} · Retirado: {formatCurrency(summary.totals.savingsWithdrawn || 0)}
+                  {(summary.totals.savingsBalanceBeforeYear || 0) !== 0 && (
+                    <> · Alcancía acumulada: {formatCurrency(summary.totals.savingsAccumulatedEnd ?? 0)}</>
+                  )}
                 </span>
               )}
             </div>
@@ -166,7 +181,7 @@ export const YearDashboardPage: React.FC = () => {
           <div className="metric-card card-pastel bg-fijos">
             <span className="metric-icon">📌</span>
             <div className="metric-info">
-              <span className="metric-label">Total Fijos</span>
+              <span className="metric-label">Total Presupuestado</span>
               <span className="metric-value">{formatCurrency(summary.totals.fixed)}</span>
             </div>
           </div>
@@ -255,10 +270,10 @@ export const YearDashboardPage: React.FC = () => {
                   {formatCurrency(summary?.totals?.savingsNet ?? ((summary?.totals?.savings || 0) - (summary?.totals?.savingsWithdrawn || 0)))}
                 </td>
               </tr>
-              {/* FIJOS */}
+              {/* PRESUPUESTADO */}
               <tr className="row-fijos">
                 <td className="concept-cell">
-                  <span className="badge-concept-fijo badge-category">📌 Gastos Fijos</span>
+                  <span className="badge-concept-fijo badge-category">📌 Presupuestado</span>
                 </td>
                 {summary?.months.map((m) => (
                   <td key={m.monthId}>{formatCurrency(m.fixed)}</td>
@@ -289,7 +304,7 @@ export const YearDashboardPage: React.FC = () => {
       {/* GRÁFICOS FINANCIEROS */}
       <section className="charts-grid">
         <div className="chart-card card-pastel">
-          <h3>Evolución Anual (Ingresos vs Gastos vs Ahorros vs Fijos)</h3>
+          <h3>Evolución Anual (Ingresos vs Gastos vs Ahorro Neto vs Presupuestado)</h3>
           <div className="chart-wrapper">
             <Bar data={barChartData} options={barChartOptions} />
           </div>

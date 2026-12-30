@@ -24,44 +24,44 @@ class MonthRepository {
 
   async getSavingsAccumulatedBeforeMonth(userId, yearNum, monthNumber) {
     logger.debug(`[MonthRepository] Calculando ahorro acumulado previo para usuario ${userId} antes de ${yearNum}-${monthNumber}`);
-    
-    // Total aportado a ahorro en meses cronológicamente anteriores
-    const [[savingsRow]] = await db.query(
-      `SELECT COALESCE(SUM(s.amount), 0) AS total_saved
-       FROM savings s
-       JOIN months m ON s.month_id = m.id
-       JOIN years y ON m.year_id = y.id
-       WHERE y.user_id = ?
-         AND (y.year < ? OR (y.year = ? AND m.month_number < ?))`,
-      [userId, yearNum, yearNum, monthNumber]
-    );
 
-    // Total retirado de ahorro en meses cronológicamente anteriores
-    const [[withdrawnRow]] = await db.query(
+    const [[row]] = await db.query(
       `SELECT
-        (
-          SELECT COALESCE(SUM(be.real_amount), 0)
-          FROM budget_expenses be
-          JOIN months m ON be.month_id = m.id
-          JOIN years y ON m.year_id = y.id
-          WHERE y.user_id = ?
-            AND LOWER(TRIM(be.payment_method)) = 'retiro de ahorros'
-            AND (y.year < ? OR (y.year = ? AND m.month_number < ?))
-        ) +
-        (
-          SELECT COALESCE(SUM(ee.amount), 0)
-          FROM extra_expenses ee
-          JOIN months m ON ee.month_id = m.id
-          JOIN years y ON m.year_id = y.id
-          WHERE y.user_id = ?
-            AND LOWER(TRIM(ee.payment_method)) = 'retiro de ahorros'
-            AND (y.year < ? OR (y.year = ? AND m.month_number < ?))
-        ) AS total_withdrawn`,
-      [userId, yearNum, yearNum, monthNumber, userId, yearNum, yearNum, monthNumber]
+         (
+           SELECT COALESCE(SUM(s.amount), 0)
+           FROM savings s
+           JOIN months m ON s.month_id = m.id
+           JOIN years y ON m.year_id = y.id
+           WHERE y.user_id = ?
+             AND (y.year < ? OR (y.year = ? AND m.month_number < ?))
+         ) AS total_saved,
+         (
+           SELECT COALESCE(SUM(COALESCE(be.real_amount, 0)), 0)
+           FROM budget_expenses be
+           JOIN months m ON be.month_id = m.id
+           JOIN years y ON m.year_id = y.id
+           WHERE y.user_id = ?
+             AND LOWER(TRIM(be.payment_method)) = 'retiro de ahorros'
+             AND (y.year < ? OR (y.year = ? AND m.month_number < ?))
+         ) +
+         (
+           SELECT COALESCE(SUM(ee.amount), 0)
+           FROM extra_expenses ee
+           JOIN months m ON ee.month_id = m.id
+           JOIN years y ON m.year_id = y.id
+           WHERE y.user_id = ?
+             AND LOWER(TRIM(ee.payment_method)) = 'retiro de ahorros'
+             AND (y.year < ? OR (y.year = ? AND m.month_number < ?))
+         ) AS total_withdrawn`,
+      [
+        userId, yearNum, yearNum, monthNumber,
+        userId, yearNum, yearNum, monthNumber,
+        userId, yearNum, yearNum, monthNumber,
+      ]
     );
 
-    const totalSaved = parseFloat(savingsRow?.total_saved || 0);
-    const totalWithdrawn = parseFloat(withdrawnRow?.total_withdrawn || 0);
+    const totalSaved = parseFloat(row?.total_saved || 0);
+    const totalWithdrawn = parseFloat(row?.total_withdrawn || 0);
 
     return {
       totalSaved,
@@ -70,9 +70,9 @@ class MonthRepository {
     };
   }
 
-  async create(yearId, monthNumber, monthName) {
+  async create(yearId, monthNumber, monthName, conn = db) {
     logger.info(`[MonthRepository] Insertando mes ${monthName} (${monthNumber}) para año ID: ${yearId}`);
-    const [result] = await db.query(
+    const [result] = await conn.query(
       'INSERT INTO months (year_id, month_number, month_name) VALUES (?, ?, ?)',
       [yearId, monthNumber, monthName]
     );

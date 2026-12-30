@@ -43,23 +43,23 @@ class ExpenseRepository {
     return rows;
   }
 
-  async createBudgetExpense({ month_id, week_id = null, category_id, date, concept, budget_amount, real_amount = 0, payment_method = '' }) {
+  async createBudgetExpense({ month_id, week_id = null, category_id, date, concept, budget_amount, real_amount = null, payment_method = '' }) {
     logger.info(`[ExpenseRepository] Creando gasto presupuestado en mes ID ${month_id}: ${concept} ($${budget_amount})`);
     const [result] = await db.query(
       `INSERT INTO budget_expenses (month_id, week_id, category_id, date, concept, budget_amount, real_amount, payment_method) 
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      [month_id, week_id ?? null, category_id ?? null, date, concept, budget_amount, real_amount ?? 0, payment_method ?? '']
+      [month_id, week_id ?? null, category_id ?? null, date, concept, budget_amount, real_amount ?? null, payment_method ?? '']
     );
     return result.insertId;
   }
 
-  async updateBudgetExpense(id, { month_id = null, category_id, date, concept, budget_amount, real_amount = 0, week_id = null, payment_method = null }) {
+  async updateBudgetExpense(id, { month_id = null, category_id, date, concept, budget_amount, real_amount = null, week_id = null, payment_method = null }) {
     logger.info(`[ExpenseRepository] Actualizando gasto presupuestado ID ${id}`);
     await db.query(
       `UPDATE budget_expenses 
        SET month_id = COALESCE(?, month_id), category_id = ?, date = ?, concept = ?, budget_amount = ?, real_amount = ?, week_id = COALESCE(?, week_id), payment_method = COALESCE(?, payment_method) 
        WHERE id = ?`,
-      [month_id ?? null, category_id ?? null, date, concept, budget_amount, real_amount ?? 0, week_id ?? null, payment_method ?? null, id]
+      [month_id ?? null, category_id ?? null, date, concept, budget_amount, real_amount ?? null, week_id ?? null, payment_method ?? null, id]
     );
     return true;
   }
@@ -160,7 +160,7 @@ class ExpenseRepository {
     const todayStr = weekRange.today;
 
     // Intentamos buscar si el usuario tiene una semana configurada en BD que contenga todayStr
-    let limitEndDate = weekRange.endOfWeekSunday;
+    let limitEndDate = weekRange.endOfWeekSaturday || weekRange.endOfWeekSunday;
     try {
       const [weekRows] = await db.query(
         `SELECT w.id, w.start_date, w.end_date
@@ -176,7 +176,7 @@ class ExpenseRepository {
       if (weekRows && weekRows.length > 0 && weekRows[0].end_date) {
         const dbEnd = String(weekRows[0].end_date).slice(0, 10);
         if (dbEnd >= todayStr) {
-          limitEndDate = dbEnd > limitEndDate ? dbEnd : limitEndDate;
+          limitEndDate = dbEnd;
         }
       }
     } catch (err) {
@@ -216,7 +216,7 @@ class ExpenseRepository {
        LEFT JOIN categories c ON be.category_id = c.id
        LEFT JOIN expense_recurrences r ON be.recurrence_id = r.id
        WHERE y.user_id = ?
-         AND (be.real_amount IS NULL OR be.real_amount = 0)
+         AND be.real_amount IS NULL
          AND be.budget_amount > 0
          AND be.date <= ?
        ORDER BY be.date ASC`,

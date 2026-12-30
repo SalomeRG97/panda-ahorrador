@@ -7,8 +7,7 @@ const requestIdMiddleware = require('./request-id.middleware');
 const errorHandler = (err, req, res, next) => {
   const requestId =
     req.id ||
-    (typeof req.headers?.['x-request-id'] === 'string' && req.headers['x-request-id'].trim()) ||
-    crypto.randomUUID();
+    requestIdMiddleware.sanitizeRequestId(req.headers?.['x-request-id']);
 
   req.id = requestId;
   if (!res.headersSent) {

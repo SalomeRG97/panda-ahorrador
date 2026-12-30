@@ -1,3 +1,4 @@
+const db = require('../config/database');
 const repo = require('../repositories/recurrence.repository');
 const expenseRepository = require('../repositories/expense.repository');
 const ownershipRepository = require('../repositories/ownership.repository');
@@ -70,62 +71,102 @@ function occurrencesInMonth(rule, year, month) {
 }
 
 class RecurrenceService {
-  async materializeForMonth(rule, monthRow) {
+  async materializeForMonth(rule, monthRow, options = {}, conn = db) {
     const dates = occurrencesInMonth(rule, monthRow.year, monthRow.month_number);
     if (!dates.length) return 0;
-    const existing = await repo.getExistingDates(rule.id, monthRow.id);
+
+    const existing = await repo.getExistingDates(rule.id, monthRow.id, conn);
+    const pendingDates = dates.filter((d) => !existing.has(d));
+    if (!pendingDates.length) return 0;
+
+    const weeks = pendingDates.length > 1 ? await repo.getWeeksForMonth(monthRow.id, conn) : [];
     let created = 0;
-    for (const date of dates) {
-      if (existing.has(date)) continue;
-      const weekId = await repo.findWeekId(monthRow.id, date);
-      await repo.insertOccurrence(rule, monthRow.id, weekId, date);
+
+    for (const date of pendingDates) {
+      let weekId = null;
+      if (weeks.length > 0) {
+        const matched = weeks.find(
+          (w) => String(w.start_date).slice(0, 10) <= date && String(w.end_date).slice(0, 10) >= date
+        );
+        weekId = matched ? matched.id : null;
+      } else {
+        weekId = await repo.findWeekId(monthRow.id, date, conn);
+      }
+
+      const isInitialOccurrence =
+        options.initialDate && options.initialRealAmount !== undefined && date === options.initialDate;
+      const realAmt = isInitialOccurrence ? options.initialRealAmount : null;
+
+      await repo.insertOccurrence(rule, monthRow.id, weekId, date, realAmt, conn);
       created++;
     }
     return created;
   }
 
-  /** Crea la regla y genera los gastos en todos los meses ya creados del usuario. */
+  /** Crea la regla y genera los gastos en todos los meses ya creados del usuario dentro de una transacción. */
   async createSeries(userId, data) {
-    const { frequency, recurrence } = { frequency: data.recurrence?.frequency, recurrence: data.recurrence };
+    const frequency = data.recurrence?.frequency;
+    const recurrence = data.recurrence;
     const startDate = String(data.date).slice(0, 10);
-    const endDate = recurrence.end_date ? String(recurrence.end_date).slice(0, 10) : null;
+    const endDate = recurrence?.end_date ? String(recurrence.end_date).slice(0, 10) : null;
 
     if (data.month_id != null) {
       await expenseService.assertDateInMonth(startDate, data.month_id);
     }
 
     await expenseService.assertValidCategoryForUser(data.category_id, userId);
-    if (data.payment_method_id !== undefined && data.payment_method_id !== null) {
-      await expenseService.assertValidPaymentMethodForUser(Number(data.payment_method_id), userId);
-    }
-    await expenseService.assertValidPaymentMethodForUser(data.payment_method, userId);
+    const resolvedPm = await expenseService._resolvePaymentMethodInput(data, userId);
 
-    const ruleId = await repo.create(userId, {
-      category_id: data.category_id,
-      concept: data.concept,
-      budget_amount: data.budget_amount,
-      payment_method: data.payment_method,
-      frequency,
-      start_date: startDate,
-      end_date: endDate,
+    return await db.withTransaction(async (conn) => {
+      const ruleId = await repo.create(
+        userId,
+        {
+          category_id: data.category_id,
+          concept: data.concept,
+          budget_amount: data.budget_amount,
+          payment_method: resolvedPm !== undefined ? resolvedPm : '',
+          frequency,
+          start_date: startDate,
+          end_date: endDate,
+        },
+        conn
+      );
+      const rule =
+        (await repo.getById(ruleId, conn)) || {
+          id: ruleId,
+          user_id: userId,
+          category_id: data.category_id,
+          concept: data.concept,
+          budget_amount: data.budget_amount,
+          payment_method: resolvedPm !== undefined ? resolvedPm : '',
+          frequency,
+          start_date: startDate,
+          end_date: endDate,
+        };
+
+      const months = await repo.getMonthsForUser(userId, conn);
+      let total = 0;
+      for (const m of months) {
+        total += await this.materializeForMonth(
+          rule,
+          m,
+          { initialDate: startDate, initialRealAmount: data.real_amount ?? null },
+          conn
+        );
+      }
+      logger.info(`[RecurrenceService] Serie ${ruleId} (${frequency}) creó ${total} gastos`);
+      return { ruleId, created: total };
     });
-    const rule = await repo.getById(ruleId);
-
-    const months = await repo.getMonthsForUser(userId);
-    let total = 0;
-    for (const m of months) total += await this.materializeForMonth(rule, m);
-    logger.info(`[RecurrenceService] Serie ${ruleId} (${frequency}) creó ${total} gastos`);
-    return { ruleId, created: total };
   }
 
   /** Al crear un año nuevo, aplica las series activas del usuario a sus meses. */
-  async materializeForYear(userId, yearId) {
-    const rules = await repo.getAllForUser(userId);
+  async materializeForYear(userId, yearId, conn = db) {
+    const rules = await repo.getAllForUser(userId, conn);
     if (!rules.length) return;
-    const months = await repo.getMonthsForYear(yearId);
+    const months = await repo.getMonthsForYear(yearId, conn);
     let total = 0;
     for (const rule of rules) {
-      for (const m of months) total += await this.materializeForMonth(rule, m);
+      for (const m of months) total += await this.materializeForMonth(rule, m, {}, conn);
     }
     logger.info(`[RecurrenceService] Año ${yearId}: ${total} gastos recurrentes generados`);
   }
@@ -161,8 +202,10 @@ class RecurrenceService {
       logger.info(`[RecurrenceService] Eliminando toda la serie recurrente ID ${exp.recurrence_id}`);
       const rule = await repo.getById(exp.recurrence_id);
       if (rule && Number(rule.user_id) === Number(ownerId)) {
-        await repo.deleteAllOccurrences(exp.recurrence_id);
-        await repo.delete(exp.recurrence_id);
+        await db.withTransaction(async (conn) => {
+          await repo.deleteAllOccurrences(exp.recurrence_id, conn);
+          await repo.delete(exp.recurrence_id, conn);
+        });
       } else {
         await expenseService.deleteBudgetExpense(expenseId, ownerId);
       }
@@ -174,7 +217,6 @@ class RecurrenceService {
       return await this.deleteSeriesFrom(ownerId, exp.recurrence_id, exp.date);
     }
 
-    // Fallback por defecto
     await expenseService.deleteBudgetExpense(expenseId, ownerId);
     return true;
   }
@@ -186,14 +228,16 @@ class RecurrenceService {
       throw new AppError(404, 'Serie no encontrada');
     }
     const from = String(fromDate).slice(0, 10);
-    await repo.deleteOccurrencesFrom(recurrenceId, from);
-    if (String(rule.start_date).slice(0, 10) >= from) {
-      await repo.delete(recurrenceId);
-    } else {
-      const prev = parse(from);
-      prev.setUTCDate(prev.getUTCDate() - 1);
-      await repo.setEndDate(recurrenceId, toStr(prev));
-    }
+    await db.withTransaction(async (conn) => {
+      await repo.deleteOccurrencesFrom(recurrenceId, from, conn);
+      if (String(rule.start_date).slice(0, 10) >= from) {
+        await repo.delete(recurrenceId, conn);
+      } else {
+        const prev = parse(from);
+        prev.setUTCDate(prev.getUTCDate() - 1);
+        await repo.setEndDate(recurrenceId, toStr(prev), conn);
+      }
+    });
     return true;
   }
 
@@ -221,58 +265,132 @@ class RecurrenceService {
 
     const rule = await repo.getById(exp.recurrence_id);
     if (!rule || Number(rule.user_id) !== Number(ownerId)) {
-      // Si no pertenece al usuario o la regla fue borrada, actualiza solo este gasto
       return await expenseService.updateBudgetExpense(expenseId, data, ownerId);
     }
 
+    // Actualizar primero la ocurrencia editada (valida categoría, medio de pago y fecha-mes)
+    await expenseService.updateBudgetExpense(expenseId, data, ownerId);
+
+    const resolvedPm = await expenseService._resolvePaymentMethodInput(
+      data,
+      ownerId,
+      rule.payment_method
+    );
+
+    const oldDateStr = String(exp.date).slice(0, 10);
+    const newDateStr = data.date ? String(data.date).slice(0, 10) : oldDateStr;
+    const dateChanged = newDateStr !== oldDateStr;
+
     const updatePayload = {
-      category_id: data.category_id || rule.category_id,
-      concept: data.concept || rule.concept,
+      category_id: data.category_id !== undefined ? data.category_id : rule.category_id,
+      concept: data.concept !== undefined ? data.concept : rule.concept,
       budget_amount: data.budget_amount !== undefined ? data.budget_amount : rule.budget_amount,
-      payment_method: data.payment_method !== undefined ? data.payment_method : rule.payment_method,
+      payment_method: resolvedPm !== undefined ? resolvedPm : rule.payment_method,
     };
 
     if (scope === 'all') {
       logger.info(`[RecurrenceService] Actualizando toda la serie recurrente ID ${rule.id}`);
-      await expenseService.updateBudgetExpense(expenseId, data, ownerId);
-      await repo.updateRule(rule.id, updatePayload);
-      await repo.updateAllOccurrences(rule.id, updatePayload);
-      await expenseService.updateBudgetExpense(expenseId, data, ownerId);
+      await db.withTransaction(async (conn) => {
+        let updatedStartDate = undefined;
+        if (dateChanged && (rule.frequency === 'monthly' || rule.frequency === 'yearly')) {
+          const origStart = String(rule.start_date).slice(0, 10);
+          const newDay = newDateStr.slice(8, 10);
+          updatedStartDate = `${origStart.slice(0, 8)}${newDay}`;
+        }
+        await repo.updateRule(
+          rule.id,
+          updatedStartDate ? { ...updatePayload, start_date: updatedStartDate } : updatePayload,
+          conn
+        );
+        await repo.updateAllOccurrences(rule.id, updatePayload, conn);
+
+        if (dateChanged) {
+          await repo.deleteUnpaidOccurrencesAfter(rule.id, newDateStr, conn);
+          const refreshedRule = (await repo.getById(rule.id, conn)) || {
+            ...rule,
+            ...updatePayload,
+            ...(updatedStartDate ? { start_date: updatedStartDate } : {}),
+          };
+          const months = await repo.getMonthsForUser(ownerId, conn);
+          for (const m of months) {
+            await this.materializeForMonth(refreshedRule, m, {}, conn);
+          }
+        }
+      });
       return true;
     }
 
     if (scope === 'future') {
-      const fromDate = String(exp.date).slice(0, 10);
+      const fromDate = oldDateStr;
+      const effectiveStart = newDateStr;
       const ruleStartDate = String(rule.start_date).slice(0, 10);
       logger.info(`[RecurrenceService] Actualizando serie ID ${rule.id} desde fecha ${fromDate}`);
 
-      await expenseService.updateBudgetExpense(expenseId, data, ownerId);
+      await db.withTransaction(async (conn) => {
+        const minBound = effectiveStart < fromDate ? effectiveStart : fromDate;
 
-      if (fromDate <= ruleStartDate) {
-        await repo.updateRule(rule.id, updatePayload);
-        await repo.updateOccurrencesFrom(rule.id, fromDate, rule.id, updatePayload);
-      } else {
-        const prev = parse(fromDate);
-        prev.setUTCDate(prev.getUTCDate() - 1);
-        await repo.setEndDate(rule.id, toStr(prev));
+        if (fromDate <= ruleStartDate) {
+          await repo.updateRule(
+            rule.id,
+            dateChanged ? { ...updatePayload, start_date: effectiveStart } : updatePayload,
+            conn
+          );
+          await repo.updateOccurrencesFrom(rule.id, minBound, rule.id, updatePayload, conn);
+          if (dateChanged) {
+            await repo.deleteUnpaidOccurrencesAfter(rule.id, effectiveStart, conn);
+            const refreshedRule = (await repo.getById(rule.id, conn)) || {
+              ...rule,
+              ...updatePayload,
+              start_date: effectiveStart,
+            };
+            const months = await repo.getMonthsForUser(ownerId, conn);
+            for (const m of months) {
+              await this.materializeForMonth(refreshedRule, m, {}, conn);
+            }
+          }
+        } else {
+          const cutBase = minBound;
+          const prev = parse(cutBase);
+          prev.setUTCDate(prev.getUTCDate() - 1);
+          await repo.setEndDate(rule.id, toStr(prev), conn);
 
-        const newRuleId = await repo.create(ownerId, {
-          category_id: updatePayload.category_id,
-          concept: updatePayload.concept,
-          budget_amount: updatePayload.budget_amount,
-          payment_method: updatePayload.payment_method,
-          frequency: rule.frequency,
-          start_date: fromDate,
-          end_date: rule.end_date,
-        });
+          const newRuleId = await repo.create(
+            ownerId,
+            {
+              category_id: updatePayload.category_id,
+              concept: updatePayload.concept,
+              budget_amount: updatePayload.budget_amount,
+              payment_method: updatePayload.payment_method,
+              frequency: rule.frequency,
+              start_date: effectiveStart,
+              end_date: rule.end_date,
+            },
+            conn
+          );
 
-        await repo.updateOccurrencesFrom(rule.id, fromDate, newRuleId, updatePayload);
-      }
-      await expenseService.updateBudgetExpense(expenseId, data, ownerId);
+          await repo.updateOccurrencesFrom(rule.id, minBound, newRuleId, updatePayload, conn);
+
+          if (dateChanged) {
+            await repo.deleteUnpaidOccurrencesAfter(newRuleId, effectiveStart, conn);
+            const newRule = (await repo.getById(newRuleId, conn)) || {
+              id: newRuleId,
+              user_id: ownerId,
+              ...updatePayload,
+              frequency: rule.frequency,
+              start_date: effectiveStart,
+              end_date: rule.end_date,
+            };
+            const months = await repo.getMonthsForUser(ownerId, conn);
+            for (const m of months) {
+              await this.materializeForMonth(newRule, m, {}, conn);
+            }
+          }
+        }
+      });
       return true;
     }
 
-    return await expenseService.updateBudgetExpense(expenseId, data, ownerId);
+    return true;
   }
 }
 

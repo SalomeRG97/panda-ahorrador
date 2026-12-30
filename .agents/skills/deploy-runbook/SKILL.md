@@ -17,8 +17,8 @@ description: >-
 | Ambiente | Frontend | Backend API | Base de Datos |
 |---|---|---|---|
 | **Desarrollo Local** | Vite Dev Server (`http://localhost:4200`) con proxy `/api` | Node + Nodemon (`http://localhost:3000`) | MySQL local o MySQL CleverCloud Dev |
-| **Producción (Unificado)** | Compilado en `/app/front/dist` y servido por Express | Render Web Service (`Dockerfile` raíz, puerto `3000` en `0.0.0.0`) | MySQL 8 en CleverCloud (`max_user_connections = 5`) |
-| **Producción (Separado)** | Render Static/Docker (`front/Dockerfile` con Nginx puerto `80`) | Render Web Service (`back/Dockerfile` puerto `3000`) | MySQL 8 en CleverCloud |
+| **Producción (Unificado)** | Compilado en `/app/front/dist` y servido por Express | Render Web Service (`Dockerfile` raíz, `PORT` dinámico en `0.0.0.0`, migraciones auto al arrancar) | MySQL 8 en CleverCloud (`max_user_connections = 5`) |
+| **Producción (Separado)** | Render Static/Docker (`front/Dockerfile` con `nginx:alpine` y plantilla `${PORT:-80}`) | Render Web Service (`back/Dockerfile` usuario `node`, migraciones auto al arrancar) | MySQL 8 en CleverCloud |
 
 ---
 
@@ -56,18 +56,21 @@ CLIENT_URL=https://panda-ahorrador-front.onrender.com
 ## 3. Procedimiento de Despliegue
 
 ### 3.1 Checklist Pre-Deploy
+- [ ] `cd back && npm test` pasa las 6 suites de seguridad, propiedad, auth, validadores y auditoría.
 - [ ] `cd front && npm run build` compila sin errores de TypeScript (`tsc -b && vite build`).
 - [ ] `git status` limpio; no hay archivos `.env`, `logs/` ni credenciales en el commit.
-- [ ] Si el cambio incluye alteraciones de esquema SQL (`back/database/migrations/`), ejecutar `cd back && npm run migrate-new` contra MySQL antes o durante el despliegue.
+- [ ] Si el cambio incluye nuevas alteraciones SQL (`back/database/migrations/`), registrarlas también en `back/src/config/startup-migrations.js` para que se apliquen automáticamente e idempotentemente al arrancar el contenedor en Render (controlado por `schema_migrations`).
 - [ ] Los archivos de memoria (`AGENTS.md`, `progress-tracker`, `decision-log`, `deploy-runbook`) están actualizados.
 
-### 3.2 Despliegue Automático (Render conectado a GitHub)
+### 3.2 Despliegue Automático Zero-Touch (Render conectado a `main` en GitHub)
 1. Hacer push a la rama `main`:
    ```bash
    git push origin main
    ```
-2. Render detecta el commit y construye la imagen con el `Dockerfile`.
-3. Verificar que el servicio levante y responda en `/api/health`.
+2. Render detecta el commit en `main` y construye la imagen con el `Dockerfile`.
+3. Al iniciar `node src/server.js`, `runStartupMigrations(pool)` (`back/src/config/startup-migrations.js`) verifica `schema_migrations` usando el pool compartido (`maxIdle <= 2`, 1 sentencia a la vez y hasta 6 reintentos ante `ER_TOO_MANY_USER_CONNECTIONS` durante el traslape con el contenedor saliente) antes de abrir el puerto HTTP. Si una migración falla tras los reintentos, el proceso sale con código `1` y Render conserva vivo el deploy anterior.
+4. Verificar que el servicio levante y responda `200 OK` en `/api/health`.
+5. **Nota sobre avatares en Render:** El sistema de archivos de los contenedores gratuitos de Render es efímero entre deploys; si se requiere persistencia de archivos subidos en `/app/back/uploads/avatars`, montar un *Render Persistent Disk* en `/app/back/uploads` o usar almacenamiento externo.
 
 ### 3.3 Verificación Post-Deploy (Smoke Test)
 1. **Health Check:**

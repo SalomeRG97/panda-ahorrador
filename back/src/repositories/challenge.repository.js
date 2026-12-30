@@ -8,15 +8,15 @@ class ChallengeRepository {
     return rows;
   }
 
-  async getRandomChallenge() {
+  async getRandomChallenge(conn = db) {
     logger.debug('[ChallengeRepository] Seleccionando reto aleatorio');
-    const [rows] = await db.query('SELECT * FROM challenges ORDER BY RAND() LIMIT 1');
+    const [rows] = await conn.query('SELECT * FROM challenges ORDER BY RAND() LIMIT 1');
     return rows[0] || null;
   }
 
-  async assignChallengeToMonth(monthId, challengeId) {
+  async assignChallengeToMonth(monthId, challengeId, conn = db) {
     logger.info(`[ChallengeRepository] Asignando reto ID ${challengeId} al mes ID ${monthId}`);
-    const [result] = await db.query(
+    const [result] = await conn.query(
       'INSERT INTO month_challenges (month_id, challenge_id) VALUES (?, ?)',
       [monthId, challengeId]
     );
@@ -35,13 +35,13 @@ class ChallengeRepository {
     return rows[0] || null;
   }
 
-  async initializeProgress(monthChallengeId, daysCount) {
+  async initializeProgress(monthChallengeId, daysCount, conn = db) {
     logger.info(`[ChallengeRepository] Inicializando ${daysCount} días de progreso para month_challenge ID ${monthChallengeId}`);
     const values = [];
     for (let day = 1; day <= daysCount; day++) {
       values.push([monthChallengeId, day, false]);
     }
-    await db.query(
+    await conn.query(
       'INSERT INTO challenge_progress (month_challenge_id, day, completed) VALUES ?',
       [values]
     );

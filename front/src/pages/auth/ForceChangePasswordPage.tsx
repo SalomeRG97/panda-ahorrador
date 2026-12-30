@@ -52,8 +52,8 @@ export const ForceChangePasswordPage: React.FC = () => {
 
     setLoading(true);
     try {
-      await AuthService.changePassword(oldPassword, newPassword);
-      updateUser({ ...currentUser, mustChangePassword: false });
+      const res = await AuthService.changePassword(oldPassword, newPassword);
+      updateUser(res?.data?.user || { ...currentUser, mustChangePassword: false });
       success('Contraseña actualizada correctamente. ¡Bienvenido! 🌸');
       navigate('/', { replace: true });
     } catch (err: any) {
@@ -202,7 +202,7 @@ export const ForceChangePasswordPage: React.FC = () => {
           color: var(--accent-red);
           margin: 0;
         }
-        h2 {
+        .auth-header h2 {
           font-size: 1.35rem;
           color: var(--text-dark);
           margin-top: 4px;

@@ -13,7 +13,14 @@ const {
 } = require('../validators/challenge.validator');
 
 router.get('/', authenticate, (req, res, next) => challengeController.getAll(req, res, next));
-router.get('/month/:monthId', authenticate, validate({ params: monthIdParamSchema, query: viewAsQuerySchema }), resolveOwnership, (req, res, next) => challengeController.getMonthChallenge(req, res, next));
+router.get(
+  '/month/:monthId',
+  authenticate,
+  validate({ params: monthIdParamSchema, query: viewAsQuerySchema }),
+  resolveOwnership,
+  assertOwnership('month', (req) => req.params.monthId),
+  (req, res, next) => challengeController.getMonthChallenge(req, res, next)
+);
 router.put(
   '/progress',
   authenticate,

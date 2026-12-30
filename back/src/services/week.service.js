@@ -9,7 +9,7 @@ class WeekService {
     return await weekRepository.getByMonthId(monthId);
   }
 
-  async getWeekDetail(weekId) {
+  async getWeekDetail(weekId, userId) {
     logger.info(`[WeekService] Obteniendo resumen completo de semana ID ${weekId}`);
     const week = await weekRepository.getById(weekId);
     if (!week) {
@@ -18,7 +18,9 @@ class WeekService {
 
     const budgetExpenses = await expenseRepository.getBudgetExpensesByWeek(weekId);
     const extraExpenses = await expenseRepository.getExtraExpensesByWeek(weekId);
-    const categories = await categoryRepository.getAll();
+    const categories = userId
+      ? await categoryRepository.getAllForUser(userId)
+      : await categoryRepository.getAll();
 
     // Calcular totales por categoría
     const categoryTotals = categories.map(cat => {

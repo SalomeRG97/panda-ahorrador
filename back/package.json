@@ -13,7 +13,9 @@
     "test:security": "node src/scripts/test-security-base.js",
     "test:auth": "node src/scripts/test-refresh-tokens.js",
     "test:prompt7": "node src/scripts/test-prompt7.js",
-    "test:prompt8": "node src/scripts/test-prompt8.js"
+    "test:prompt8": "node src/scripts/test-prompt8.js",
+    "test:audit": "node src/scripts/test-audit-fixes.js",
+    "test": "npm run test:ownership && npm run test:security && npm run test:auth && npm run test:prompt7 && npm run test:prompt8 && npm run test:audit"
   },
   "keywords": [
     "finance",

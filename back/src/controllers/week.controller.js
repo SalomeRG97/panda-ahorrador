@@ -16,8 +16,9 @@ class WeekController {
   async getDetail(req, res, next) {
     try {
       const { id } = req.params;
-      logger.info(`[WeekController] GET /api/weeks/${id}`);
-      const detail = await weekService.getWeekDetail(id);
+      const userId = req.resourceOwnerId || req.effectiveUserId || req.user.id;
+      logger.info(`[WeekController] GET /api/weeks/${id} (userId: ${userId})`);
+      const detail = await weekService.getWeekDetail(id, userId);
       res.json({ success: true, data: detail });
     } catch (error) {
       next(error);

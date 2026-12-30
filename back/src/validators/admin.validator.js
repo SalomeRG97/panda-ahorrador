@@ -21,6 +21,7 @@ const createUserSchema = z.object({
   name: nameSchema,
   role: roleEnum,
   password: optionalStrongPasswordSchema,
+  isActive: z.boolean({ message: 'isActive debe ser booleano' }).optional().default(true),
 });
 
 const updateUserSchema = z.object({

@@ -43,7 +43,7 @@ const createBudgetExpenseSchema = z
     date,
     concept,
     budget_amount: money,
-    real_amount: money.nullable().optional().default(0),
+    real_amount: money.nullable().optional().default(null),
     payment_method: paymentMethodField.default(''),
     payment_method_id: id.nullable().optional(),
     recurrence: recurrenceSchema.nullable().optional(),

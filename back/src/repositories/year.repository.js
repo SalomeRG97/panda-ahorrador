@@ -14,9 +14,9 @@ class YearRepository {
     return rows[0] || null;
   }
 
-  async create(year, startMonth, endMonth = 12, userId) {
+  async create(year, startMonth, endMonth = 12, userId, conn = db) {
     logger.info(`[YearRepository] Insertando nuevo año: ${year} (Mes ${startMonth} a ${endMonth}) para usuario ID: ${userId}`);
-    const [result] = await db.query(
+    const [result] = await conn.query(
       'INSERT INTO years (year, start_month, end_month, user_id) VALUES (?, ?, ?, ?)',
       [year, startMonth, endMonth, userId]
     );

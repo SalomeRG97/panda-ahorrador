@@ -36,8 +36,9 @@ const assertOwnership = (resourceType, getId, { write = false } = {}) => {
 
       const effectiveUserId = req.effectiveUserId ?? req.user?.id;
       const isAdmin = req.user?.role === 'admin';
+      const hasExplicitViewAs = req.query?.viewAs !== undefined && req.query?.viewAs !== '';
 
-      if (Number(ownerId) !== Number(effectiveUserId) && !isAdmin) {
+      if (Number(ownerId) !== Number(effectiveUserId) && (!isAdmin || hasExplicitViewAs)) {
         logger.warn(
           `[ResourceOwnership] Acceso denegado a ${resourceType}#${rawId} (owner=${ownerId}) por usuario efectivo ${effectiveUserId}`
         );
@@ -48,7 +49,7 @@ const assertOwnership = (resourceType, getId, { write = false } = {}) => {
       }
 
       req.resourceOwnerId = Number(ownerId);
-      if (isAdmin && !req.query?.viewAs) {
+      if (isAdmin && !hasExplicitViewAs) {
         req.effectiveUserId = Number(ownerId);
       }
       next();

@@ -1,13 +1,20 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import { User, LoginRequest, RegisterRequest, AuthResponse } from '../types';
+import { User, LoginRequest, RegisterRequest, AuthResponse, SharedOwner } from '../types';
 import { AuthService } from '../services/auth.service';
-import { setAccessToken, registerAuthCallbacks } from '../services/api';
+import { setAccessToken, setViewAsUserId, registerAuthCallbacks } from '../services/api';
 
 interface AuthContextType {
   currentUser: User | null;
   isAuthenticated: boolean;
   isLoading: boolean;
   userRole: string | null;
+  canEdit: boolean;
+  isReadOnly: boolean;
+  viewAsOwnerId: number | null;
+  setViewAsOwnerId: (ownerId: number | null) => void;
+  sharedOwners: SharedOwner[];
+  activeOwner: SharedOwner | null;
+  refreshSharedOwners: () => Promise<void>;
   login: (credentials: LoginRequest) => Promise<AuthResponse>;
   register: (data: RegisterRequest) => Promise<AuthResponse>;
   logout: () => Promise<void>;
@@ -22,25 +29,63 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [viewAsOwnerId, setViewAsOwnerIdState] = useState<number | null>(null);
+  const [sharedOwners, setSharedOwners] = useState<SharedOwner[]>([]);
 
   const isAuthenticated = !!currentUser;
   const userRole = currentUser?.role || null;
+  const isViewerRole = userRole === 'viewer';
+  const isViewingAnotherUser = Boolean(viewAsOwnerId && currentUser && viewAsOwnerId !== currentUser.id);
+  const canEdit = Boolean(currentUser && !isViewerRole && !isViewingAnotherUser);
+  const isReadOnly = !canEdit;
+
+  const setViewAsOwnerId = useCallback((ownerId: number | null) => {
+    const normalized = ownerId && ownerId > 0 ? ownerId : null;
+    setViewAsUserId(normalized);
+    setViewAsOwnerIdState(normalized);
+  }, []);
 
   const clearLocalSession = useCallback(() => {
     setAccessToken(null);
+    setViewAsUserId(null);
+    setViewAsOwnerIdState(null);
+    setSharedOwners([]);
     localStorage.removeItem('panda_user');
     setCurrentUser(null);
   }, []);
 
-  const handleAuthSuccess = useCallback((data: { accessToken: string; user: User; mustChangePassword?: boolean }) => {
-    const normalizedUser: User = {
-      ...data.user,
-      mustChangePassword: Boolean(data.mustChangePassword ?? data.user?.mustChangePassword),
-    };
-    setAccessToken(data.accessToken);
-    localStorage.setItem('panda_user', JSON.stringify(normalizedUser));
-    setCurrentUser(normalizedUser);
+  const refreshSharedOwners = useCallback(async () => {
+    try {
+      const owners = await AuthService.getSharedOwners();
+      setSharedOwners(owners || []);
+      if (owners && owners.length > 0) {
+        setViewAsOwnerIdState((prev) => {
+          const exists = prev && owners.some((o) => o.owner_id === prev);
+          const selected = exists ? prev : owners[0].owner_id;
+          setViewAsUserId(selected);
+          return selected;
+        });
+      } else {
+        setViewAsUserId(null);
+        setViewAsOwnerIdState(null);
+      }
+    } catch {
+      setSharedOwners([]);
+    }
   }, []);
+
+  const handleAuthSuccess = useCallback(
+    (data: { accessToken: string; user: User; mustChangePassword?: boolean }) => {
+      const normalizedUser: User = {
+        ...data.user,
+        mustChangePassword: Boolean(data.mustChangePassword ?? data.user?.mustChangePassword),
+      };
+      setAccessToken(data.accessToken);
+      localStorage.removeItem('panda_user');
+      setCurrentUser(normalizedUser);
+    },
+    []
+  );
 
   useEffect(() => {
     registerAuthCallbacks({
@@ -54,9 +99,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
   }, [clearLocalSession]);
 
+  // Cargar propietarios compartidos automáticamente cuando inicia sesión un viewer
+  useEffect(() => {
+    if (currentUser && currentUser.role === 'viewer' && !currentUser.mustChangePassword) {
+      refreshSharedOwners();
+    } else if (!currentUser || currentUser.role === 'regular') {
+      setSharedOwners([]);
+      setViewAsOwnerId(null);
+    }
+  }, [currentUser?.id, currentUser?.role, currentUser?.mustChangePassword, refreshSharedOwners, setViewAsOwnerId]);
+
   // Al cargar la app, intenta recuperar la sesión desde la cookie httpOnly (/auth/refresh)
   useEffect(() => {
     let isMounted = true;
+    localStorage.removeItem('panda_user');
 
     const initSession = async () => {
       try {
@@ -114,7 +170,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const updateUser = (user: User) => {
     setCurrentUser(user);
-    localStorage.setItem('panda_user', JSON.stringify(user));
   };
 
   const reloadProfile = async () => {
@@ -131,6 +186,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return roles.includes(currentUser.role);
   };
 
+  const activeOwner =
+    sharedOwners.find((o) => o.owner_id === viewAsOwnerId) ||
+    (sharedOwners.length > 0 && isViewerRole ? sharedOwners[0] : null);
+
   return (
     <AuthContext.Provider
       value={{
@@ -138,6 +197,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isAuthenticated,
         isLoading,
         userRole,
+        canEdit,
+        isReadOnly,
+        viewAsOwnerId,
+        setViewAsOwnerId,
+        sharedOwners,
+        activeOwner,
+        refreshSharedOwners,
         login,
         register,
         logout,

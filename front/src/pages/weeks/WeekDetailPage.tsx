@@ -1,16 +1,20 @@
 import React, { useEffect, useState, useRef } from 'react';
-import { useParams, Link, useNavigate } from 'react-router-dom';
+import { useParams, Link } from 'react-router-dom';
 import { ApiService } from '../../services/api.service';
+import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { Category, BudgetExpense, ExtraExpense, CategoryWeekTotal, PaymentMethodWeekTotal, Week, RecurrenceScope } from '../../types';
-import { formatCurrency } from '../../utils/formatters';
+import { formatCurrency, getBogotaTodayISO, notifyExpensesChanged } from '../../utils/formatters';
 import { PaymentMethodSelect } from '../../components/PaymentMethodSelect';
 import { RecurrenceScopeModal } from '../../components/common/RecurrenceScopeModal';
 import { ModalPortal } from '../../components/common/ModalPortal';
+import { CategoryIcon } from '../../components/common/CategoryIcon';
 
 interface AmountInputProps {
-  value: number | undefined | null;
-  onSave: (val: number) => void;
+  value: number | string | undefined | null;
+  onSave: (val: number | null) => void;
+  allowNull?: boolean;
+  disabled?: boolean;
   className?: string;
   placeholder?: string;
 }
@@ -18,25 +22,46 @@ interface AmountInputProps {
 const AmountInputCell: React.FC<AmountInputProps> = ({
   value,
   onSave,
+  allowNull = false,
+  disabled = false,
   className = 'table-input input-real-value',
   placeholder = '$ 0',
 }) => {
   const [isFocused, setIsFocused] = useState(false);
   const [text, setText] = useState('');
 
+  const numericValue =
+    value === null || value === undefined || value === '' ? null : Number(value);
+
   const handleFocus = (e: React.FocusEvent<HTMLInputElement>) => {
+    if (disabled) return;
     setIsFocused(true);
-    const rawVal = value != null && value > 0 ? String(value) : '';
+    const rawVal =
+      numericValue !== null && Number.isFinite(numericValue) && (allowNull || numericValue > 0)
+        ? String(numericValue)
+        : '';
     setText(rawVal);
     setTimeout(() => e.target.select(), 10);
   };
 
   const handleBlur = () => {
     setIsFocused(false);
-    const cleaned = text.replace(/[^0-9.]/g, '');
-    const num = parseFloat(cleaned) || 0;
-    if (num !== (value ?? 0)) {
-      onSave(num);
+    if (disabled) return;
+    const cleaned = text.trim().replace(/[^0-9.]/g, '');
+    if (cleaned === '') {
+      const nextEmpty = allowNull ? null : 0;
+      const currentComparable = allowNull ? numericValue : numericValue ?? 0;
+      if (nextEmpty !== currentComparable) {
+        onSave(nextEmpty);
+      }
+      return;
+    }
+
+    const parsed = parseFloat(cleaned);
+    const nextNum = Number.isFinite(parsed) ? parsed : 0;
+    const currentComparable = allowNull ? numericValue : numericValue ?? 0;
+    if (nextNum !== currentComparable) {
+      onSave(nextNum);
     }
   };
 
@@ -46,24 +71,56 @@ const AmountInputCell: React.FC<AmountInputProps> = ({
     }
   };
 
+  const displayValue =
+    numericValue !== null && Number.isFinite(numericValue) && (allowNull || numericValue > 0)
+      ? formatCurrency(numericValue)
+      : '';
+
   return (
     <input
       type="text"
       inputMode="numeric"
-      value={isFocused ? text : value != null && value > 0 ? formatCurrency(value) : ''}
+      value={isFocused ? text : displayValue}
       onChange={(e) => setText(e.target.value)}
       onFocus={handleFocus}
       onBlur={handleBlur}
       onKeyDown={handleKeyDown}
+      disabled={disabled}
       className={className}
       placeholder={placeholder}
     />
   );
 };
 
+function toEditableBudgetPayload(b: Partial<BudgetExpense>): Partial<BudgetExpense> {
+  return {
+    category_id: b.category_id,
+    date: b.date ? String(b.date).slice(0, 10) : undefined,
+    concept: b.concept,
+    budget_amount: b.budget_amount !== undefined ? Number(b.budget_amount) : undefined,
+    real_amount:
+      b.real_amount === null
+        ? null
+        : b.real_amount !== undefined
+          ? Number(b.real_amount)
+          : undefined,
+    payment_method: b.payment_method,
+  };
+}
+
+function toEditableExtraPayload(ext: Partial<ExtraExpense>): Partial<ExtraExpense> {
+  return {
+    category_id: ext.category_id,
+    date: ext.date ? String(ext.date).slice(0, 10) : undefined,
+    concept: ext.concept,
+    amount: ext.amount !== undefined ? Number(ext.amount) : undefined,
+    payment_method: ext.payment_method,
+  };
+}
+
 export const WeekDetailPage: React.FC = () => {
   const { yearId, monthId, weekId } = useParams<{ yearId: string; monthId: string; weekId: string }>();
-  const navigate = useNavigate();
+  const { canEdit, viewAsOwnerId } = useAuth();
 
   const yId = parseInt(yearId || '0', 10);
   const mId = parseInt(monthId || '0', 10);
@@ -82,11 +139,13 @@ export const WeekDetailPage: React.FC = () => {
   const [nextWeekId, setNextWeekId] = useState<number | null>(null);
 
   const [showExtraModal, setShowExtraModal] = useState(false);
+  const [savingExtra, setSavingExtra] = useState(false);
   const [newExtra, setNewExtra] = useState<Partial<ExtraExpense>>({ amount: 0, concept: '', payment_method: '' });
   const [paymentMethods, setPaymentMethods] = useState<string[]>([]);
 
   const [editingBudgetExpense, setEditingBudgetExpense] = useState<BudgetExpense | null>(null);
   const [showEditBudgetModal, setShowEditBudgetModal] = useState(false);
+  const [savingBudgetModal, setSavingBudgetModal] = useState(false);
   const [recurrenceModal, setRecurrenceModal] = useState<{
     isOpen: boolean;
     action: 'edit' | 'delete';
@@ -99,12 +158,25 @@ export const WeekDetailPage: React.FC = () => {
 
   const { success, error, warning, confirm } = useToast();
 
-  const budgetUpdateDebounceRef = useRef<{ [id: number]: any }>({});
-  const extraUpdateDebounceRef = useRef<{ [id: number]: any }>({});
+  const budgetUpdateDebounceRef = useRef<{ [id: number]: ReturnType<typeof setTimeout> }>({});
+  const extraUpdateDebounceRef = useRef<{ [id: number]: ReturnType<typeof setTimeout> }>({});
 
-  // Semana actualmente visible; evita que respuestas/timers de otra semana pisen el estado
   const currentWeekRef = useRef<number>(wId);
   currentWeekRef.current = wId;
+
+  useEffect(() => {
+    return () => {
+      Object.values(budgetUpdateDebounceRef.current).forEach(clearTimeout);
+      Object.values(extraUpdateDebounceRef.current).forEach(clearTimeout);
+    };
+  }, []);
+
+  useEffect(() => {
+    ApiService.getCategories().then(setCategories).catch(console.error);
+    ApiService.getPaymentMethods()
+      .then((pms) => setPaymentMethods(pms.map((p) => p.name)))
+      .catch(console.error);
+  }, [viewAsOwnerId]);
 
   const loadWeekData = () => {
     if (!wId) return;
@@ -139,41 +211,45 @@ export const WeekDetailPage: React.FC = () => {
     setPrevWeekId(null);
     setNextWeekId(null);
     loadWeekData();
-    ApiService.getCategories().then(setCategories).catch(console.error);
-    ApiService.getPaymentMethods().then((pms) => setPaymentMethods(pms.map((p) => p.name))).catch(console.error);
-  }, [wId, mId]);
+  }, [wId, mId, viewAsOwnerId]);
 
   const queueBudgetUpdate = (b: BudgetExpense) => {
-    if (!b.id) return;
+    if (!canEdit || !b.id) return;
+    if (!b.concept || !b.concept.trim()) return;
     if (budgetUpdateDebounceRef.current[b.id]) {
       clearTimeout(budgetUpdateDebounceRef.current[b.id]);
     }
     budgetUpdateDebounceRef.current[b.id] = setTimeout(async () => {
       try {
-        await ApiService.updateBudgetExpense(b.id!, b);
+        await ApiService.updateBudgetExpense(b.id!, toEditableBudgetPayload(b));
+        notifyExpensesChanged();
         loadWeekData();
-      } catch (err) {
-        console.error('Error al actualizar gasto presupuestado:', err);
+      } catch (err: any) {
+        error(err.response?.data?.message || 'No se pudo actualizar el gasto presupuestado');
+        loadWeekData();
       }
     }, 500);
   };
 
   const queueExtraUpdate = (ext: ExtraExpense) => {
-    if (!ext.id) return;
+    if (!canEdit || !ext.id) return;
+    if (!ext.concept || !ext.concept.trim()) return;
     if (extraUpdateDebounceRef.current[ext.id]) {
       clearTimeout(extraUpdateDebounceRef.current[ext.id]);
     }
     extraUpdateDebounceRef.current[ext.id] = setTimeout(async () => {
       try {
-        await ApiService.updateExtraExpense(ext.id!, ext);
+        await ApiService.updateExtraExpense(ext.id!, toEditableExtraPayload(ext));
         loadWeekData();
-      } catch (err) {
-        console.error('Error al actualizar gasto extra:', err);
+      } catch (err: any) {
+        error(err.response?.data?.message || 'No se pudo actualizar el gasto extra');
+        loadWeekData();
       }
     }, 500);
   };
 
   const deleteBudgetRow = async (b: BudgetExpense) => {
+    if (!canEdit) return;
     if (b.recurrence_id) {
       setRecurrenceModal({
         isOpen: true,
@@ -189,7 +265,6 @@ export const WeekDetailPage: React.FC = () => {
   };
 
   const executeDeleteBudgetRow = async (id: number, scope: RecurrenceScope) => {
-    // Cancelar cualquier debounce timer pendiente para este gasto
     if (budgetUpdateDebounceRef.current[id]) {
       clearTimeout(budgetUpdateDebounceRef.current[id]);
       delete budgetUpdateDebounceRef.current[id];
@@ -205,6 +280,7 @@ export const WeekDetailPage: React.FC = () => {
         success('Gasto presupuestado eliminado');
       }
       setRecurrenceModal((prev) => ({ ...prev, isOpen: false }));
+      notifyExpensesChanged();
       loadWeekData();
     } catch (err: any) {
       error(err.response?.data?.message || 'Error al eliminar gasto');
@@ -212,14 +288,19 @@ export const WeekDetailPage: React.FC = () => {
   };
 
   const openEditBudgetModal = (b: BudgetExpense) => {
-    setEditingBudgetExpense({ ...b });
+    if (!canEdit) return;
+    setEditingBudgetExpense({
+      ...b,
+      date: b.date ? String(b.date).slice(0, 10) : '',
+    });
     setShowEditBudgetModal(true);
   };
 
-  const handleSaveEditedBudget = async () => {
-    if (!editingBudgetExpense || !editingBudgetExpense.id) return;
-    if (!editingBudgetExpense.concept || !editingBudgetExpense.budget_amount) {
-      warning('Por favor ingresa concepto y monto presupuestado');
+  const handleSaveEditedBudget = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!canEdit || savingBudgetModal || !editingBudgetExpense || !editingBudgetExpense.id) return;
+    if (!editingBudgetExpense.concept?.trim() || !(Number(editingBudgetExpense.budget_amount) > 0)) {
+      warning('Por favor ingresa concepto y monto presupuestado mayor a 0');
       return;
     }
 
@@ -228,15 +309,16 @@ export const WeekDetailPage: React.FC = () => {
         isOpen: true,
         action: 'edit',
         expense: editingBudgetExpense,
-        pendingUpdateData: editingBudgetExpense,
+        pendingUpdateData: toEditableBudgetPayload(editingBudgetExpense),
       });
       return;
     }
 
-    await executeSaveEditedBudget(editingBudgetExpense.id, editingBudgetExpense, 'single');
+    await executeSaveEditedBudget(editingBudgetExpense.id, toEditableBudgetPayload(editingBudgetExpense), 'single');
   };
 
   const executeSaveEditedBudget = async (id: number, data: Partial<BudgetExpense>, scope: RecurrenceScope) => {
+    setSavingBudgetModal(true);
     try {
       await ApiService.updateBudgetExpense(id, data, scope);
       if (scope === 'all') {
@@ -249,9 +331,12 @@ export const WeekDetailPage: React.FC = () => {
       setShowEditBudgetModal(false);
       setEditingBudgetExpense(null);
       setRecurrenceModal((prev) => ({ ...prev, isOpen: false }));
+      notifyExpensesChanged();
       loadWeekData();
     } catch (err: any) {
       error(err.response?.data?.message || 'Error al actualizar gasto presupuestado');
+    } finally {
+      setSavingBudgetModal(false);
     }
   };
 
@@ -264,10 +349,10 @@ export const WeekDetailPage: React.FC = () => {
   };
 
   const deleteExtraRow = async (id: number) => {
+    if (!canEdit) return;
     const confirmed = await confirm('¿Deseas eliminar este gasto extra?');
     if (!confirmed) return;
 
-    // Cancelar cualquier debounce timer pendiente para este gasto
     if (extraUpdateDebounceRef.current[id]) {
       clearTimeout(extraUpdateDebounceRef.current[id]);
       delete extraUpdateDebounceRef.current[id];
@@ -283,12 +368,17 @@ export const WeekDetailPage: React.FC = () => {
   };
 
   const openExtraModal = () => {
-    const today = new Date().toISOString().split('T')[0];
+    if (!canEdit) return;
+    const today = getBogotaTodayISO();
+    const wkStart = weekData?.week?.start_date ? String(weekData.week.start_date).slice(0, 10) : today;
+    const wkEnd = weekData?.week?.end_date ? String(weekData.week.end_date).slice(0, 10) : today;
+    const defaultDate = today >= wkStart && today <= wkEnd ? today : wkStart;
+
     setNewExtra({
       month_id: mId,
       week_id: wId,
       category_id: categories[0]?.id || 1,
-      date: today,
+      date: defaultDate,
       concept: '',
       amount: 0,
       payment_method: '',
@@ -296,11 +386,14 @@ export const WeekDetailPage: React.FC = () => {
     setShowExtraModal(true);
   };
 
-  const saveExtraExpense = async () => {
-    if (!newExtra.concept || !newExtra.amount) {
-      warning('Por favor ingresa concepto y monto del gasto extra');
+  const saveExtraExpense = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!canEdit || savingExtra) return;
+    if (!newExtra.concept?.trim() || !(Number(newExtra.amount) > 0)) {
+      warning('Por favor ingresa concepto y un monto mayor a 0');
       return;
     }
+    setSavingExtra(true);
     try {
       await ApiService.createExtraExpense(newExtra as ExtraExpense);
       success('Gasto extra registrado 🌸');
@@ -308,6 +401,8 @@ export const WeekDetailPage: React.FC = () => {
       loadWeekData();
     } catch (err: any) {
       error(err.response?.data?.message || 'Error al crear gasto extra');
+    } finally {
+      setSavingExtra(false);
     }
   };
 
@@ -365,67 +460,48 @@ export const WeekDetailPage: React.FC = () => {
                 <th>Fecha</th>
                 <th>Concepto</th>
                 <th>Medio de Pago</th>
-                <th>Presupuestado</th>
-                <th>Valor Real Gastado</th>
-                <th>Acciones</th>
-              </tr>
-            </thead>
-            <tbody>
-              {weekData.budgetExpenses?.map((b) => (
-                <tr key={b.id}>
-                  <td>
-                    <select
-                      value={b.category_id}
-                      onChange={(e) => {
-                        const catId = parseInt(e.target.value);
-                        const updated = { ...b, category_id: catId };
-                        setWeekData((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                budgetExpenses: prev.budgetExpenses.map((row) => (row.id === b.id ? updated : row)),
-                              }
-                            : null
-                        );
-                        queueBudgetUpdate(updated);
-                      }}
-                      className="table-select"
-                      style={{ borderLeftColor: b.category_color }}
-                    >
-                      {categories.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.icon} {c.name}
-                        </option>
-                      ))}
-                    </select>
-                  </td>
-                  <td>
-                    <input
-                      type="date"
-                      value={b.date || ''}
-                      onChange={(e) => {
-                        const updated = { ...b, date: e.target.value };
-                        setWeekData((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                budgetExpenses: prev.budgetExpenses.map((row) => (row.id === b.id ? updated : row)),
-                              }
-                            : null
-                        );
-                        queueBudgetUpdate(updated);
-                      }}
-                      className="table-input"
-                    />
-                  </td>
-                  <td>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                      {b.recurrence_id && <span title="Gasto recurrente" style={{ fontSize: '0.9rem' }}>🔁</span>}
-                      <input
-                        type="text"
-                        value={b.concept || ''}
+                  <th>Presupuestado</th>
+                  <th>Valor Real Gastado</th>
+                  {canEdit && <th>Acciones</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {weekData.budgetExpenses?.map((b) => (
+                  <tr key={b.id}>
+                    <td>
+                      <select
+                        value={b.category_id}
+                        disabled={!canEdit}
                         onChange={(e) => {
-                          const updated = { ...b, concept: e.target.value };
+                          const catId = parseInt(e.target.value, 10);
+                          const updated = { ...b, category_id: catId };
+                          setWeekData((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  budgetExpenses: prev.budgetExpenses.map((row) => (row.id === b.id ? updated : row)),
+                                }
+                              : null
+                          );
+                          queueBudgetUpdate(updated);
+                        }}
+                        className="table-select"
+                        style={{ borderLeftColor: b.category_color }}
+                      >
+                        {categories.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.icon?.startsWith('fa-') ? '🏷️' : c.icon} {c.name}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+                    <td>
+                      <input
+                        type="date"
+                        value={b.date ? String(b.date).slice(0, 10) : ''}
+                        disabled={!canEdit}
+                        onChange={(e) => {
+                          const updated = { ...b, date: e.target.value };
                           setWeekData((prev) =>
                             prev
                               ? {
@@ -438,94 +514,126 @@ export const WeekDetailPage: React.FC = () => {
                         }}
                         className="table-input"
                       />
-                    </div>
-                  </td>
-                  <td>
-                    <PaymentMethodSelect
-                      value={b.payment_method || ''}
-                      methods={paymentMethods}
-                      onChange={(pm) => {
-                        const updated = { ...b, payment_method: pm };
-                        setWeekData((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                budgetExpenses: prev.budgetExpenses.map((row) => (row.id === b.id ? updated : row)),
-                              }
-                            : null
-                        );
-                        queueBudgetUpdate(updated);
-                      }}
-                      className="table-input"
-                    />
-                  </td>
-                  <td className="font-bold">{formatCurrency(b.budget_amount)}</td>
-                  <td>
-                    <AmountInputCell
-                      value={b.real_amount}
-                      onSave={async (val) => {
-                        const updated = { ...b, real_amount: val };
-                        setWeekData((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                budgetExpenses: prev.budgetExpenses.map((row) => (row.id === b.id ? updated : row)),
-                              }
-                            : null
-                        );
-                        try {
-                          await ApiService.updateBudgetExpense(b.id!, updated);
-                          loadWeekData();
-                        } catch (err) {
-                          console.error('Error al actualizar gasto presupuestado:', err);
-                        }
-                      }}
-                      className="table-input input-real-value"
-                      placeholder="$ 0"
-                    />
-                  </td>
-                  <td>
-                    <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
-                      <button
-                        onClick={() => openEditBudgetModal(b)}
-                        className="btn-icon-secondary"
-                        style={{
-                          background: '#FFF0F4',
-                          border: '1px solid #F4A6C1',
-                          color: '#D4566A',
-                          width: '32px',
-                          height: '32px',
-                          borderRadius: '8px',
-                          cursor: 'pointer',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          fontSize: '0.88rem',
-                          transition: 'all 0.2s ease',
+                    </td>
+                    <td>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                        {b.recurrence_id && <span title="Gasto recurrente" style={{ fontSize: '0.9rem' }}>🔁</span>}
+                        <input
+                          type="text"
+                          value={b.concept || ''}
+                          disabled={!canEdit}
+                          onChange={(e) => {
+                            const updated = { ...b, concept: e.target.value };
+                            setWeekData((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    budgetExpenses: prev.budgetExpenses.map((row) => (row.id === b.id ? updated : row)),
+                                  }
+                                : null
+                            );
+                            queueBudgetUpdate(updated);
+                          }}
+                          className="table-input"
+                        />
+                      </div>
+                    </td>
+                    <td>
+                      {canEdit ? (
+                        <PaymentMethodSelect
+                          value={b.payment_method || ''}
+                          methods={paymentMethods}
+                          onChange={(pm) => {
+                            const updated = { ...b, payment_method: pm };
+                            setWeekData((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    budgetExpenses: prev.budgetExpenses.map((row) => (row.id === b.id ? updated : row)),
+                                  }
+                                : null
+                            );
+                            queueBudgetUpdate(updated);
+                          }}
+                          className="table-input"
+                        />
+                      ) : (
+                        <span>{b.payment_method || 'Sin especificar'}</span>
+                      )}
+                    </td>
+                    <td className="font-bold">{formatCurrency(b.budget_amount)}</td>
+                    <td>
+                      <AmountInputCell
+                        value={b.real_amount}
+                        allowNull
+                        disabled={!canEdit}
+                        onSave={async (val) => {
+                          const updated = { ...b, real_amount: val };
+                          setWeekData((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  budgetExpenses: prev.budgetExpenses.map((row) => (row.id === b.id ? updated : row)),
+                                }
+                              : null
+                          );
+                          try {
+                            await ApiService.updateBudgetExpense(b.id!, { real_amount: val });
+                            notifyExpensesChanged();
+                            loadWeekData();
+                          } catch (err: any) {
+                            error(err.response?.data?.message || 'Error al guardar el valor real');
+                            loadWeekData();
+                          }
                         }}
-                        title={b.recurrence_id ? 'Editar (gasto recurrente)' : 'Editar'}
-                      >
-                        <i className="fa-solid fa-pen"></i>
-                      </button>
-                      <button
-                        onClick={() => deleteBudgetRow(b)}
-                        className="btn-icon-danger"
-                        title={b.recurrence_id ? 'Eliminar (gasto recurrente)' : 'Eliminar'}
-                      >
-                        <i className="fa-solid fa-trash"></i>
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-              {(!weekData.budgetExpenses || weekData.budgetExpenses.length === 0) && (
-                <tr>
-                  <td colSpan={7} className="text-center">
-                    No hay gastos presupuestados para esta semana desde el calendario.
-                  </td>
-                </tr>
-              )}
-            </tbody>
+                        className="table-input input-real-value"
+                        placeholder="Pendiente"
+                      />
+                    </td>
+                    {canEdit && (
+                      <td>
+                        <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                          <button
+                            onClick={() => openEditBudgetModal(b)}
+                            className="btn-icon-secondary"
+                            style={{
+                              background: '#FFF0F4',
+                              border: '1px solid #F4A6C1',
+                              color: '#D4566A',
+                              width: '32px',
+                              height: '32px',
+                              borderRadius: '8px',
+                              cursor: 'pointer',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              fontSize: '0.88rem',
+                              transition: 'all 0.2s ease',
+                            }}
+                            title={b.recurrence_id ? 'Editar (gasto recurrente)' : 'Editar'}
+                          >
+                            <i className="fa-solid fa-pen"></i>
+                          </button>
+                          <button
+                            onClick={() => deleteBudgetRow(b)}
+                            className="btn-icon-danger"
+                            title={b.recurrence_id ? 'Eliminar (gasto recurrente)' : 'Eliminar'}
+                          >
+                            <i className="fa-solid fa-trash"></i>
+                          </button>
+                        </div>
+                      </td>
+                    )}
+                  </tr>
+                ))}
+                {(!weekData.budgetExpenses || weekData.budgetExpenses.length === 0) && (
+                  <tr>
+                    <td colSpan={canEdit ? 7 : 6} className="text-center">
+                      No hay gastos presupuestados para esta semana desde el calendario.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
           </table>
         </div>
       </section>
@@ -537,9 +645,11 @@ export const WeekDetailPage: React.FC = () => {
             <h2>Gastos No Presupuestados (Extra)</h2>
             <p className="subtitle">Agrega compras o imprevistos no planificados durante la semana.</p>
           </div>
-          <button onClick={openExtraModal} className="btn-pastel btn-primary-pastel">
-            <i className="fa-solid fa-plus"></i> Agregar Gasto Extra
-          </button>
+          {canEdit && (
+            <button onClick={openExtraModal} className="btn-pastel btn-primary-pastel">
+              <i className="fa-solid fa-plus"></i> Agregar Gasto Extra
+            </button>
+          )}
         </div>
 
         <div className="table-responsive">
@@ -551,7 +661,7 @@ export const WeekDetailPage: React.FC = () => {
                 <th>Concepto</th>
                 <th>Medio de Pago</th>
                 <th>Valor Gastado</th>
-                <th>Acciones</th>
+                {canEdit && <th>Acciones</th>}
               </tr>
             </thead>
             <tbody>
@@ -560,8 +670,9 @@ export const WeekDetailPage: React.FC = () => {
                   <td>
                     <select
                       value={ext.category_id}
+                      disabled={!canEdit}
                       onChange={(e) => {
-                        const catId = parseInt(e.target.value);
+                        const catId = parseInt(e.target.value, 10);
                         const updated = { ...ext, category_id: catId };
                         setWeekData((prev) =>
                           prev
@@ -577,7 +688,7 @@ export const WeekDetailPage: React.FC = () => {
                     >
                       {categories.map((c) => (
                         <option key={c.id} value={c.id}>
-                          {c.icon} {c.name}
+                          {c.icon?.startsWith('fa-') ? '🏷️' : c.icon} {c.name}
                         </option>
                       ))}
                     </select>
@@ -585,7 +696,8 @@ export const WeekDetailPage: React.FC = () => {
                   <td>
                     <input
                       type="date"
-                      value={ext.date || ''}
+                      value={ext.date ? String(ext.date).slice(0, 10) : ''}
+                      disabled={!canEdit}
                       onChange={(e) => {
                         const updated = { ...ext, date: e.target.value };
                         setWeekData((prev) =>
@@ -605,6 +717,7 @@ export const WeekDetailPage: React.FC = () => {
                     <input
                       type="text"
                       value={ext.concept || ''}
+                      disabled={!canEdit}
                       onChange={(e) => {
                         const updated = { ...ext, concept: e.target.value };
                         setWeekData((prev) =>
@@ -621,29 +734,35 @@ export const WeekDetailPage: React.FC = () => {
                     />
                   </td>
                   <td>
-                    <PaymentMethodSelect
-                      value={ext.payment_method || ''}
-                      methods={paymentMethods}
-                      onChange={(pm) => {
-                        const updated = { ...ext, payment_method: pm };
-                        setWeekData((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                extraExpenses: prev.extraExpenses.map((row) => (row.id === ext.id ? updated : row)),
-                              }
-                            : null
-                        );
-                        queueExtraUpdate(updated);
-                      }}
-                      className="table-input"
-                    />
+                    {canEdit ? (
+                      <PaymentMethodSelect
+                        value={ext.payment_method || ''}
+                        methods={paymentMethods}
+                        onChange={(pm) => {
+                          const updated = { ...ext, payment_method: pm };
+                          setWeekData((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  extraExpenses: prev.extraExpenses.map((row) => (row.id === ext.id ? updated : row)),
+                                }
+                              : null
+                          );
+                          queueExtraUpdate(updated);
+                        }}
+                        className="table-input"
+                      />
+                    ) : (
+                      <span>{ext.payment_method || 'Sin especificar'}</span>
+                    )}
                   </td>
                   <td>
                     <AmountInputCell
                       value={ext.amount}
+                      disabled={!canEdit}
                       onSave={async (val) => {
-                        const updated = { ...ext, amount: val };
+                        const safeAmount = val ?? 0;
+                        const updated = { ...ext, amount: safeAmount };
                         setWeekData((prev) =>
                           prev
                             ? {
@@ -653,26 +772,29 @@ export const WeekDetailPage: React.FC = () => {
                             : null
                         );
                         try {
-                          await ApiService.updateExtraExpense(ext.id!, updated);
+                          await ApiService.updateExtraExpense(ext.id!, { amount: safeAmount });
                           loadWeekData();
-                        } catch (err) {
-                          console.error('Error al actualizar gasto extra:', err);
+                        } catch (err: any) {
+                          error(err.response?.data?.message || 'Error al actualizar gasto extra');
+                          loadWeekData();
                         }
                       }}
                       className="table-input input-real-value"
                       placeholder="$ 0"
                     />
                   </td>
-                  <td>
-                    <button onClick={() => deleteExtraRow(ext.id!)} className="btn-icon-danger" title="Eliminar">
-                      <i className="fa-solid fa-trash"></i>
-                    </button>
-                  </td>
+                  {canEdit && (
+                    <td>
+                      <button onClick={() => deleteExtraRow(ext.id!)} className="btn-icon-danger" title="Eliminar">
+                        <i className="fa-solid fa-trash"></i>
+                      </button>
+                    </td>
+                  )}
                 </tr>
               ))}
               {(!weekData.extraExpenses || weekData.extraExpenses.length === 0) && (
                 <tr>
-                  <td colSpan={6} className="text-center">
+                  <td colSpan={canEdit ? 6 : 5} className="text-center">
                     No se han registrado gastos extra en esta semana.
                   </td>
                 </tr>
@@ -696,7 +818,9 @@ export const WeekDetailPage: React.FC = () => {
               style={{ backgroundColor: catTotal.categoryColor }}
             >
               <div className="cat-card-header">
-                <span className="cat-icon">{catTotal.categoryIcon}</span>
+                <span className="cat-icon">
+                  <CategoryIcon icon={catTotal.categoryIcon} />
+                </span>
                 <span className="cat-name">{catTotal.categoryName}</span>
               </div>
               <div className="cat-card-body">
@@ -746,46 +870,58 @@ export const WeekDetailPage: React.FC = () => {
       </section>
 
       {/* MODAL CREAR GASTO EXTRA */}
-      {showExtraModal && (
-        <ModalPortal isOpen={showExtraModal}>
+      {canEdit && showExtraModal && (
+        <ModalPortal isOpen={showExtraModal} onClose={() => setShowExtraModal(false)}>
           <div className="modal-overlay" onClick={() => setShowExtraModal(false)}>
-            <div className="modal-card card-pastel" onClick={(e) => e.stopPropagation()}>
+            <form
+              className="modal-card card-pastel"
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={saveExtraExpense}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="week-extra-modal-title"
+            >
               <div className="modal-header">
-                <h3>🌸 Agregar Gasto No Presupuestado</h3>
-                <button onClick={() => setShowExtraModal(false)} className="close-btn">&times;</button>
+                <h3 id="week-extra-modal-title">🌸 Agregar Gasto No Presupuestado</h3>
+                <button type="button" onClick={() => setShowExtraModal(false)} className="close-btn" aria-label="Cerrar">&times;</button>
               </div>
               <div className="modal-body">
                 <div className="form-group">
-                  <label>Fecha:</label>
+                  <label htmlFor="weekExtraDate">Fecha:</label>
                   <input
+                    id="weekExtraDate"
                     type="date"
                     value={newExtra.date || ''}
                     onChange={(e) => setNewExtra({ ...newExtra, date: e.target.value })}
                     className="form-input"
+                    required
                   />
                 </div>
                 <div className="form-group">
-                  <label>Categoría:</label>
+                  <label htmlFor="weekExtraCat">Categoría:</label>
                   <select
+                    id="weekExtraCat"
                     value={newExtra.category_id || categories[0]?.id}
-                    onChange={(e) => setNewExtra({ ...newExtra, category_id: parseInt(e.target.value) })}
+                    onChange={(e) => setNewExtra({ ...newExtra, category_id: parseInt(e.target.value, 10) })}
                     className="form-input"
                   >
                     {categories.map((c) => (
                       <option key={c.id} value={c.id}>
-                        {c.icon} {c.name}
+                        {c.icon?.startsWith('fa-') ? '🏷️' : c.icon} {c.name}
                       </option>
                     ))}
                   </select>
                 </div>
                 <div className="form-group">
-                  <label>Concepto / Detalle:</label>
+                  <label htmlFor="weekExtraConcept">Concepto / Detalle:</label>
                   <input
+                    id="weekExtraConcept"
                     type="text"
                     value={newExtra.concept || ''}
                     onChange={(e) => setNewExtra({ ...newExtra, concept: e.target.value })}
                     placeholder="Ej: Salida espontánea a cenar"
                     className="form-input"
+                    required
                   />
                 </div>
                 <div className="form-group">
@@ -798,72 +934,91 @@ export const WeekDetailPage: React.FC = () => {
                   />
                 </div>
                 <div className="form-group">
-                  <label>Monto Real Gastado ($):</label>
+                  <label htmlFor="weekExtraAmount">Monto Real Gastado ($):</label>
                   <input
+                    id="weekExtraAmount"
                     type="number"
+                    min="0"
+                    step="any"
                     value={newExtra.amount || ''}
                     onChange={(e) => setNewExtra({ ...newExtra, amount: parseFloat(e.target.value) || 0 })}
                     className="form-input"
+                    required
                   />
                 </div>
               </div>
               <div className="modal-footer">
-                <button onClick={() => setShowExtraModal(false)} className="btn-pastel btn-secondary-pastel">
+                <button type="button" onClick={() => setShowExtraModal(false)} className="btn-pastel btn-secondary-pastel" disabled={savingExtra}>
                   Cancelar
                 </button>
-                <button onClick={saveExtraExpense} className="btn-pastel btn-primary-pastel">
-                  Guardar Gasto Extra
+                <button type="submit" className="btn-pastel btn-primary-pastel" disabled={savingExtra}>
+                  {savingExtra ? 'Guardando...' : 'Guardar Gasto Extra'}
                 </button>
               </div>
-            </div>
+            </form>
           </div>
         </ModalPortal>
       )}
 
       {/* MODAL EDITAR GASTO PRESUPUESTADO */}
-      {showEditBudgetModal && editingBudgetExpense && (
-        <ModalPortal isOpen={showEditBudgetModal}>
+      {canEdit && showEditBudgetModal && editingBudgetExpense && (
+        <ModalPortal isOpen={showEditBudgetModal} onClose={() => setShowEditBudgetModal(false)}>
           <div className="modal-overlay" onClick={() => setShowEditBudgetModal(false)}>
-            <div className="modal-card card-pastel" onClick={(e) => e.stopPropagation()}>
-              <div className="modal-header">
-                <h3>✏️ Editar Gasto Presupuestado</h3>
-                {editingBudgetExpense.recurrence_id && (
-                  <p style={{ margin: '4px 0 0 0', fontSize: '0.82rem', color: '#8C7B99' }}>
-                    🔁 Este gasto es parte de una serie recurrente
-                  </p>
-                )}
+            <form
+              className="modal-card card-pastel"
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={handleSaveEditedBudget}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="week-edit-budget-title"
+            >
+              <div className="modal-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                <div>
+                  <h3 id="week-edit-budget-title">✏️ Editar Gasto Presupuestado</h3>
+                  {editingBudgetExpense.recurrence_id && (
+                    <p style={{ margin: '4px 0 0 0', fontSize: '0.82rem', color: '#8C7B99' }}>
+                      🔁 Este gasto es parte de una serie recurrente
+                    </p>
+                  )}
+                </div>
+                <button type="button" onClick={() => setShowEditBudgetModal(false)} className="close-btn" aria-label="Cerrar">&times;</button>
               </div>
               <div className="modal-body">
                 <div className="form-group">
-                  <label>Fecha:</label>
+                  <label htmlFor="editBudgetDate">Fecha:</label>
                   <input
+                    id="editBudgetDate"
                     type="date"
                     value={editingBudgetExpense.date || ''}
                     onChange={(e) => setEditingBudgetExpense({ ...editingBudgetExpense, date: e.target.value })}
                     className="form-input"
+                    required
                   />
                 </div>
                 <div className="form-group">
-                  <label>Categoría:</label>
+                  <label htmlFor="editBudgetCat">Categoría:</label>
                   <select
+                    id="editBudgetCat"
                     value={editingBudgetExpense.category_id}
-                    onChange={(e) => setEditingBudgetExpense({ ...editingBudgetExpense, category_id: parseInt(e.target.value) })}
+                    onChange={(e) => setEditingBudgetExpense({ ...editingBudgetExpense, category_id: parseInt(e.target.value, 10) })}
                     className="form-input"
                   >
                     {categories.map((c) => (
                       <option key={c.id} value={c.id}>
-                        {c.icon} {c.name}
+                        {c.icon?.startsWith('fa-') ? '🏷️' : c.icon} {c.name}
                       </option>
                     ))}
                   </select>
                 </div>
                 <div className="form-group">
-                  <label>Concepto / Detalle:</label>
+                  <label htmlFor="editBudgetConcept">Concepto / Detalle:</label>
                   <input
+                    id="editBudgetConcept"
                     type="text"
                     value={editingBudgetExpense.concept || ''}
                     onChange={(e) => setEditingBudgetExpense({ ...editingBudgetExpense, concept: e.target.value })}
                     className="form-input"
+                    required
                   />
                 </div>
                 <div className="form-group">
@@ -876,34 +1031,47 @@ export const WeekDetailPage: React.FC = () => {
                   />
                 </div>
                 <div className="form-group">
-                  <label>Monto Presupuestado ($):</label>
+                  <label htmlFor="editBudgetAmount">Monto Presupuestado ($):</label>
                   <input
+                    id="editBudgetAmount"
                     type="number"
-                    value={editingBudgetExpense.budget_amount || ''}
+                    min="0"
+                    step="any"
+                    value={editingBudgetExpense.budget_amount ?? ''}
                     onChange={(e) => setEditingBudgetExpense({ ...editingBudgetExpense, budget_amount: parseFloat(e.target.value) || 0 })}
                     className="form-input"
+                    required
                   />
                 </div>
                 <div className="form-group">
-                  <label>Valor Real Gastado ($) (Opcional):</label>
+                  <label htmlFor="editBudgetReal">Valor Real Gastado ($) (Vacío = Pendiente):</label>
                   <input
+                    id="editBudgetReal"
                     type="number"
+                    min="0"
+                    step="any"
                     value={editingBudgetExpense.real_amount ?? ''}
-                    onChange={(e) => setEditingBudgetExpense({ ...editingBudgetExpense, real_amount: parseFloat(e.target.value) || 0 })}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      setEditingBudgetExpense({
+                        ...editingBudgetExpense,
+                        real_amount: raw === '' ? null : parseFloat(raw),
+                      });
+                    }}
                     className="form-input"
-                    placeholder="0"
+                    placeholder="Pendiente"
                   />
                 </div>
               </div>
               <div className="modal-footer">
-                <button onClick={() => setShowEditBudgetModal(false)} className="btn-pastel btn-secondary-pastel">
+                <button type="button" onClick={() => setShowEditBudgetModal(false)} className="btn-pastel btn-secondary-pastel" disabled={savingBudgetModal}>
                   Cancelar
                 </button>
-                <button onClick={handleSaveEditedBudget} className="btn-pastel btn-primary-pastel">
-                  Guardar Cambios
+                <button type="submit" className="btn-pastel btn-primary-pastel" disabled={savingBudgetModal}>
+                  {savingBudgetModal ? 'Guardando...' : 'Guardar Cambios'}
                 </button>
               </div>
-            </div>
+            </form>
           </div>
         </ModalPortal>
       )}
